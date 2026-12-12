@@ -32,6 +32,10 @@ unset_cfg CONFIG_MODULE_SIG
 # 只是少一层循环优化。
 unset_cfg CONFIG_LLVM_POLLY
 
+# clang 22 把 net/bluetooth/rfcomm/core.c 的 rfcomm_run 内联后算到 5664 字节，
+# 超过默认 4096 的 -Werror 阈值。提高到 8192，仍保留超大栈帧检查。
+set_cfg CONFIG_FRAME_WARN 8192
+
 if grep -qs '^config KSU_MULTI_MANAGER_SUPPORT' KernelSU/kernel/Kconfig; then
   set_cfg CONFIG_KSU_MULTI_MANAGER_SUPPORT y
 fi
