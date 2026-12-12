@@ -84,7 +84,7 @@ on:
         default: "bei-12.12"
 
 concurrency:
-  group: xaga-build
+  group: xaga-build-${{ inputs.kernel_source }}
   cancel-in-progress: false
 
 jobs:
@@ -212,11 +212,17 @@ jobs:
       - name: 注入 KernelSU（${{ inputs.kernelsu_variant }}）
         working-directory: kernel
         run: |
-          set -e
+          set -euo pipefail
           if [ "$KSU_VARIANT" = "SukiSU-Nova" ]; then
-            # SukiSU-Nova：直接克隆官方仓库再链接进 drivers/kernelsu，
-            # 不依赖 setup.sh 内部的自建 Git 源
-            git clone --depth 1 -b main https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+            # main 走 kprobe；builtin-new 自带 SUSFS 内联钩子所需的
+            # ksu_handle_sys_reboot 和 selinux 辅助函数，SUSFS 必须用它
+            KSU_BRANCH=main
+            if [ "$USE_SUSFS" = "true" ]; then
+              KSU_BRANCH=builtin-new
+            fi
+            echo "SukiSU-Nova 分支: $KSU_BRANCH"
+            git clone --depth 1 -b "$KSU_BRANCH" \
+              https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
             ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
             grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
               echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
@@ -238,24 +244,26 @@ jobs:
         if: ${{ inputs.use_susfs }}
         working-directory: kernel
         run: |
-          set -u
+          set -euo pipefail
           git clone --depth 1 -b gki-android12-5.10 \
             https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu || \
           git clone --depth 1 -b gki-android12-5.10 \
             https://github.com/ENGRahsepar/susfs4ksu.git /tmp/susfs4ksu
           PATCH=$(find /tmp/susfs4ksu -name '50_add_susfs_in_gki-android12-5.10.patch' | head -1)
           if [ -z "$PATCH" ]; then
-            echo "::warning::找不到 SUSFS 补丁，跳过 SUSFS"
-            exit 0
+            echo "::error::找不到 SUSFS 补丁"
+            exit 1
           fi
-          if patch -p1 --fuzz=3 --dry-run --forward < "$PATCH" >/dev/null 2>&1; then
-            patch -p1 --fuzz=3 --forward < "$PATCH"
-            cp -r /tmp/susfs4ksu/kernel_patches/fs/* fs/ 2>/dev/null || true
-            cp -r /tmp/susfs4ksu/kernel_patches/include/* include/ 2>/dev/null || true
-            echo "SUSFS 补丁应用成功"
-          else
-            echo "::warning::SUSFS 补丁与当前源码不兼容，已跳过（不影响 Root/KPM）"
+          if ! patch -p1 --fuzz=3 --dry-run --forward < "$PATCH" >/dev/null 2>&1; then
+            echo "::error::SUSFS 补丁与当前源码不兼容"
+            patch -p1 --fuzz=3 --dry-run --forward < "$PATCH" | tail -30 || true
+            exit 1
           fi
+          patch -p1 --fuzz=3 --forward < "$PATCH"
+          cp -r /tmp/susfs4ksu/kernel_patches/fs/* fs/
+          cp -r /tmp/susfs4ksu/kernel_patches/include/* include/
+          test -f fs/susfs.c
+          echo "SUSFS 补丁应用成功"
 
       - name: 注入 NoMount（树内没有源码时）
         if: ${{ inputs.use_nomount }}
@@ -276,6 +284,23 @@ jobs:
           grep -q 'obj-$(CONFIG_NOMOUNT)' fs/Makefile || \
             echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
 
+      - name: 修补已知编译问题
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          # 相机 frame-sync 驱动里的两个 4KB 栈缓冲：clang 22 下
+          # -Werror=frame-larger-than 直接断编译（上游 ESK f8e3dbe2 已删除）
+          F=drivers/misc/mediatek/imgsensor/src-v4l2/frame-sync/frame_sync_console.c
+          if [ -f "$F" ] && grep -q 'char str_buf\[PAGE_SIZE\] = {0};' "$F"; then
+            perl -0pi -e 's/\tint len = 0;\n\tchar str_buf\[PAGE_SIZE\] = \{0\};\n\n(\t\w+ = fs_console_get_cmd_value\(cmd\);)\n\n\tSHOW\(str_buf, len,\n\t\t"[^"]*",\n\t\t\w+\);\n/$1\n/g' "$F"
+            echo "已移除 frame_sync_console 的 4KB 栈缓冲"
+          fi
+          if [ -f "$F" ]; then
+            COUNT=$(grep -c 'str_buf' "$F" || true)
+            echo "剩余 str_buf 引用: $COUNT"
+            [ "$COUNT" = "0" ] || { echo "::error::frame_sync_console 修补失败"; exit 1; }
+          fi
+
       - name: 合并配置
         working-directory: kernel
         run: |
@@ -289,7 +314,18 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/set-config.sh" "$GITHUB_WORKSPACE/out/.config"
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
           echo "--- 关键配置 ---"
-          grep -E '^CONFIG_(LOCALVERSION|KSU|KPM|NOMOUNT|ZRAM|BBG)=' "$GITHUB_WORKSPACE/out/.config" || true
+          grep -E '^CONFIG_(LOCALVERSION|KSU|KPM|NOMOUNT|ZRAM|BBG|LLVM_POLLY)' "$GITHUB_WORKSPACE/out/.config" || true
+          grep -E '^CONFIG_KSU_SUSFS' "$GITHUB_WORKSPACE/out/.config" || true
+          if [ "$USE_SUSFS" = "true" ]; then
+            grep -q '^CONFIG_KSU_SUSFS=y' "$GITHUB_WORKSPACE/out/.config" || {
+              echo "::error::要求启用 SUSFS，但最终配置里没有 CONFIG_KSU_SUSFS=y"
+              exit 1
+            }
+            grep -q '^CONFIG_KSU_SUSFS_INLINE_HOOK=y' "$GITHUB_WORKSPACE/out/.config" || {
+              echo "::error::SUSFS 内联钩子未启用"
+              exit 1
+            }
+          fi
 
       - name: NoMount 编译自检
         if: ${{ inputs.use_nomount }}
@@ -311,10 +347,28 @@ jobs:
       - name: 编译内核与模块
         working-directory: kernel
         run: |
-          set -e
+          set -euo pipefail
           export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image modules 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: 提取编译错误
+        if: failure()
+        run: |
+          LOG="$GITHUB_WORKSPACE/build.log"
+          [ -f "$LOG" ] || exit 0
+          echo "### 编译错误摘要" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E 'error:|Error [0-9]|fatal error' "$LOG" | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传编译日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ inputs.kernel_source }}
+          path: build.log
+          if-no-files-found: ignore
 
       - name: 打包 AnyKernel3
         run: |

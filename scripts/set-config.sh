@@ -25,6 +25,13 @@ unset_cfg() {
 set_cfg CONFIG_KSU y
 set_cfg CONFIG_KALLSYMS_ALL y
 unset_cfg CONFIG_MODULE_SIG
+
+# ---- Polly 关闭 ----
+# AOSP clang 22 的 Polly ISL 调度器在 net/ipv4/udp_tunnel_nic.c 上会 SIGABRT
+# （clang frontend command failed with exit code 134）。关掉 Polly 不影响功能，
+# 只是少一层循环优化。
+unset_cfg CONFIG_LLVM_POLLY
+
 if grep -qs '^config KSU_MULTI_MANAGER_SUPPORT' KernelSU/kernel/Kconfig; then
   set_cfg CONFIG_KSU_MULTI_MANAGER_SUPPORT y
 fi
@@ -44,9 +51,13 @@ else
 fi
 
 # ---- SUSFS ----
-if [ "${USE_SUSFS:-true}" = "true" ] && grep -qs 'config KSU_SUSFS' KernelSU/kernel/Kconfig; then
+if [ "${USE_SUSFS:-true}" = "true" ]; then
+  if ! grep -qs 'config KSU_SUSFS' KernelSU/kernel/Kconfig; then
+    echo "::error::要求启用 SUSFS，但当前 KernelSU 源码没有 KSU_SUSFS 支持"
+    exit 1
+  fi
   set_cfg CONFIG_KSU_SUSFS y
-  for opt in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG \
+  for opt in INLINE_HOOK SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG \
              HIDE_KSU_SUSFS_SYMBOLS SPOOF_CMDLINE_OR_BOOTCONFIG \
              OPEN_REDIRECT SUS_MAP PRIORITY_UID_FILTER; do
     key="CONFIG_KSU_SUSFS_${opt}"
@@ -57,7 +68,8 @@ if [ "${USE_SUSFS:-true}" = "true" ] && grep -qs 'config KSU_SUSFS' KernelSU/ker
   echo "SUSFS: 已启用"
 else
   unset_cfg CONFIG_KSU_SUSFS
-  echo "SUSFS: 未启用"
+  unset_cfg CONFIG_KSU_SUSFS_INLINE_HOOK
+  echo "SUSFS: 已关闭"
 fi
 
 # ---- NoMount ----
