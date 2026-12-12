@@ -22,7 +22,7 @@ MODROOT="$WORK/modules"
 rm -rf "$MODROOT"
 mkdir -p "$MODROOT"
 make -C "$KSRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-  INSTALL_MOD_PATH="$MODROOT" modules_install
+  INSTALL_MOD_PATH="$MODROOT" INSTALL_MOD_STRIP=1 modules_install
 MODDIR="$MODROOT/lib/modules/$KV"
 [ -d "$MODDIR" ] || { echo "::error::模块安装目录不存在: $MODDIR"; exit 1; }
 
@@ -68,6 +68,14 @@ for d in vendor_boot vendor_dlkm; do
   done
 done
 
+# modules_install 不会生成 modules.load（那是 Android 构建系统的事），
+# 缺了它 init 第一阶段/第二阶段不会主动加载模块，必须自己生成
+for d in vendor_boot vendor_dlkm; do
+  ( cd "$STAGE/$d/lib/modules" && ls *.ko 2>/dev/null | sed 's/\.ko$//' ) \
+    > "$STAGE/$d/lib/modules/modules.load"
+  cp "$STAGE/$d/lib/modules/modules.load" "$STAGE/$d/lib/modules/modules.load.recovery"
+done
+
 # ---------- 替换内核与模块 ----------
 rm -f "$TPL/Image.zst" "$TPL/Image.zst.sha256" "$TPL/module.tar.xz"
 zstd -19 -T0 -q -f "$IMAGE" -o "$TPL/Image.zst"
@@ -78,6 +86,11 @@ tar -cJf "$TPL/module.tar.xz" -C "$STAGE" vendor_dlkm vendor_boot
 # 模板会拦截 HyperOS，这里放行；同时写入自定义版本名
 sed -i 's|^[[:space:]]*abort "\[!\] HyperOS detected.*|    :|' "$TPL/anykernel.sh"
 sed -i "s|^kernel.string=.*|kernel.string=xaga ${VERSION_NAME:-custom} (${KSU_VARIANT:-SukiSU-Nova}) by GitHub Actions|" "$TPL/anykernel.sh"
+
+# 这台机器的 vendor_ramdisk 是 lz4 legacy 压缩的，AK3 里的 busybox cpio 解不开。
+# vendor_boot 由 PC 端单独构建并 fastboot 刷入，这里跳过该步骤。
+sed -i 's|^if \[ -d "\$module_extract_dir/vendor_boot" \]; then|if false; then|' "$TPL/anykernel.sh"
+sed -i 's|^flash_boot # use flash_boot to skip ramdisk repack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot|: vendor_boot flashed separately|' "$TPL/anykernel.sh"
 
 grep -q 'do.devicecheck=1' "$TPL/anykernel.sh" || { echo "::error::设备检查缺失"; exit 1; }
 grep -q 'device.name1=xaga' "$TPL/anykernel.sh" || { echo "::error::设备名缺失"; exit 1; }
