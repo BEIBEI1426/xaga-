@@ -51,3 +51,23 @@ scripts/ksu_post_setup.sh     KernelSU 版本标识校准
 - 编译日志在 Actions 页面，`编译内核与模块` 那一步。
 - 打包阶段会打印 `模块分类: vendor_boot=xx vendor_dlkm=xx 合计=xx`，正常应该是 600 上下。
 - 刷完进系统后核对：`adb shell uname -r` 应该显示 `5.10.xxx-bei-12.12`。
+
+## 上游来源
+
+本仓库只是构建配置，内核本体和补丁都来自下面这些上游项目：
+
+| 项目 | 地址 |
+|---|---|
+| 内核源码（`-esk` 线，5.10.269） | https://github.com/esk-project/android_kernel_xiaomi_mt6895 |
+| 内核源码（ESK Reborn 线，5.10.274） | https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895 |
+| ESK Reborn 发布页 / AK3 模板 | https://github.com/ENGRahsepar/ESK-Kernel-Reborn-Releases |
+| KernelSU（SukiSU Ultra） | https://github.com/SukiSU-Ultra/SukiSU-Ultra |
+| SUSFS | https://gitlab.com/simonpunk/susfs4ksu |
+| AnyKernel3 原项目 | https://github.com/osm0sis/AnyKernel3 |
+| Linux 5.10 稳定分支 | https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git |
+
+## 跟上游更新
+
+- `latest-esk-project` / `latest-engrahsepar` 每次运行都会重新拉上游最新提交。
+- 上游内核合并新的 5.10.x 之后，直接重跑一次即可，不需要改本仓库。
+- 想固定到某个版本，把 `指定 commit` 填成对应上游的完整 SHA。
