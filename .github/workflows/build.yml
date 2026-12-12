@@ -139,7 +139,7 @@ jobs:
       USE_BBG: ${{ inputs.use_bbg }}
       USE_NET: ${{ inputs.use_net_enhance }}
       DROIDSPACES: ${{ inputs.droidspaces }}
-      LOCALVERSION: ${{ inputs.version }}
+      VERSION_NAME: ${{ inputs.version }}
 
     steps:
       - name: 检出构建脚本
@@ -155,7 +155,7 @@ jobs:
           echo "ZRAM     : $USE_ZRAM"
           echo "NoMount  : $USE_NOMOUNT"
           echo "BBG      : $USE_BBG"
-          echo "版本名   : $LOCALVERSION"
+          echo "版本名   : $VERSION_NAME"
 
       - name: 释放磁盘空间
         run: |
@@ -310,7 +310,7 @@ jobs:
             arch/arm64/configs/gki_defconfig \
             arch/arm64/configs/vendor/xiaomi_mt6895.config \
             arch/arm64/configs/vendor/xaga.config
-          sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION="-'$LOCALVERSION'"|' "$GITHUB_WORKSPACE/out/.config"
+          sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION="-'$VERSION_NAME'"|' "$GITHUB_WORKSPACE/out/.config"
           bash "$GITHUB_WORKSPACE/scripts/set-config.sh" "$GITHUB_WORKSPACE/out/.config"
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
           echo "--- 关键配置 ---"
@@ -391,7 +391,7 @@ jobs:
             echo "|---|---|"
             echo "| 源码 | $REPO @ $BRANCH |"
             echo "| 提交 | ${CUSTOM_COMMIT:-HEAD} |"
-            echo "| 版本名 | $LOCALVERSION |"
+            echo "| 版本名 | $VERSION_NAME |"
             echo "| KernelSU | $KSU_VARIANT |"
             echo "| KPM | $USE_KPM |"
             echo "| SUSFS | $USE_SUSFS |"

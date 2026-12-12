@@ -15,6 +15,7 @@ IMAGE="$OUT/arch/arm64/boot/Image"
 
 KV=$(make -s -C "$KSRC" O="$OUT" kernelrelease)
 echo "kernelrelease: $KV"
+KV_SAFE=$(printf '%s' "$KV" | tr '/' '_')
 
 # ---------- 安装模块 ----------
 MODROOT="$WORK/modules"
@@ -76,7 +77,7 @@ tar -cJf "$TPL/module.tar.xz" -C "$STAGE" vendor_dlkm vendor_boot
 # ---------- 改 anykernel.sh ----------
 # 模板会拦截 HyperOS，这里放行；同时写入自定义版本名
 sed -i 's|^[[:space:]]*abort "\[!\] HyperOS detected.*|    :|' "$TPL/anykernel.sh"
-sed -i "s|^kernel.string=.*|kernel.string=xaga ${LOCALVERSION:-custom} (${KSU_VARIANT:-SukiSU-Nova}) by GitHub Actions|" "$TPL/anykernel.sh"
+sed -i "s|^kernel.string=.*|kernel.string=xaga ${VERSION_NAME:-custom} (${KSU_VARIANT:-SukiSU-Nova}) by GitHub Actions|" "$TPL/anykernel.sh"
 
 grep -q 'do.devicecheck=1' "$TPL/anykernel.sh" || { echo "::error::设备检查缺失"; exit 1; }
 grep -q 'device.name1=xaga' "$TPL/anykernel.sh" || { echo "::error::设备名缺失"; exit 1; }
@@ -87,7 +88,7 @@ if [ "${USE_KPM:-false}" = "true" ]; then
 else
   KPM_SUFFIX=""
 fi
-ZIP="$DIST/xaga-${KV}-${KSU_VARIANT:-SukiSU-Nova}${KPM_SUFFIX}-AnyKernel3.zip"
+ZIP="$DIST/xaga-${KV_SAFE}-${KSU_VARIANT:-SukiSU-Nova}${KPM_SUFFIX}-AnyKernel3.zip"
 rm -f "$ZIP"
 ( cd "$TPL" && zip -rq9 "$ZIP" . )
 
