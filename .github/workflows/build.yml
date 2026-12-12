@@ -1,0 +1,348 @@
+name: xaga 设备内核构建
+
+permissions:
+  contents: read
+  actions: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      # ==================== 内核源码 ====================
+      kernel_source:
+        description: "内核源码线（版本 + 仓库）"
+        required: true
+        type: choice
+        options:
+          - "5.10.269-esk-project"
+          - "5.10.274-engrahsepar"
+          - "latest-esk-project"
+          - "latest-engrahsepar"
+        default: "5.10.269-esk-project"
+      custom_commit:
+        description: "指定 commit（可选，留空=用该源码线 HEAD）"
+        required: false
+        type: string
+        default: ""
+
+      # ==================== KernelSU ====================
+      kernelsu_variant:
+        description: "KernelSU 变体"
+        required: true
+        type: choice
+        options:
+          - SukiSU-Nova
+          - BakaSU
+        default: SukiSU-Nova
+      use_kpm:
+        description: "KPM 功能（SukiSU-Nova 支持）"
+        required: true
+        type: boolean
+        default: true
+      use_susfs:
+        description: "SUSFS 隐藏"
+        required: true
+        type: boolean
+        default: true
+
+      # ==================== 功能开关 ====================
+      use_zram:
+        description: "启用 ZRAM 压缩算法"
+        required: true
+        type: boolean
+        default: true
+      use_nomount:
+        description: "启用 NoMount 挂载元模块"
+        required: true
+        type: boolean
+        default: true
+      use_bbg:
+        description: "启用 BBG 基带保护（MTK 平台不建议）"
+        required: false
+        type: boolean
+        default: false
+      use_net_enhance:
+        description: "启用网络增强（BBRv3 + IPSet + Qdisc）"
+        required: false
+        type: boolean
+        default: false
+      droidspaces:
+        description: "Droidspaces 容器支持"
+        required: false
+        type: choice
+        options:
+          - "off"
+          - "678"
+          - "123"
+          - "345"
+        default: "off"
+
+      # ==================== 输出 ====================
+      version:
+        description: "内核版本名（显示为 5.10.xxx-<版本名>）"
+        required: true
+        type: string
+        default: "bei-12.12"
+
+concurrency:
+  group: xaga-build
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: 解析源码线
+    runs-on: ubuntu-24.04
+    outputs:
+      repo: ${{ steps.pick.outputs.repo }}
+      branch: ${{ steps.pick.outputs.branch }}
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - name: 选择仓库与分支
+        id: pick
+        env:
+          SRC: ${{ inputs.kernel_source }}
+        run: |
+          case "$SRC" in
+            "5.10.269-esk-project")
+              echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
+              echo "label=esk-269" >> "$GITHUB_OUTPUT" ;;
+            "5.10.274-engrahsepar")
+              echo "repo=https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
+              echo "label=reborn-274" >> "$GITHUB_OUTPUT" ;;
+            "latest-esk-project")
+              echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
+              echo "label=esk-head" >> "$GITHUB_OUTPUT" ;;
+            "latest-engrahsepar")
+              echo "repo=https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
+              echo "label=reborn-head" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::未知源码线: $SRC" && exit 1 ;;
+          esac
+
+  build:
+    name: 编译 ${{ needs.resolve.outputs.label }}
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      REPO: ${{ needs.resolve.outputs.repo }}
+      BRANCH: ${{ needs.resolve.outputs.branch }}
+      CUSTOM_COMMIT: ${{ inputs.custom_commit }}
+      KSU_VARIANT: ${{ inputs.kernelsu_variant }}
+      USE_KPM: ${{ inputs.use_kpm }}
+      USE_SUSFS: ${{ inputs.use_susfs }}
+      USE_ZRAM: ${{ inputs.use_zram }}
+      USE_NOMOUNT: ${{ inputs.use_nomount }}
+      USE_BBG: ${{ inputs.use_bbg }}
+      USE_NET: ${{ inputs.use_net_enhance }}
+      DROIDSPACES: ${{ inputs.droidspaces }}
+      LOCALVERSION: ${{ inputs.version }}
+
+    steps:
+      - name: 检出构建脚本
+        uses: actions/checkout@v4
+
+      - name: 总结参数
+        run: |
+          echo "源码     : $REPO @ $BRANCH"
+          echo "提交     : ${CUSTOM_COMMIT:-HEAD}"
+          echo "KSU      : $KSU_VARIANT"
+          echo "KPM      : $USE_KPM"
+          echo "SUSFS    : $USE_SUSFS"
+          echo "ZRAM     : $USE_ZRAM"
+          echo "NoMount  : $USE_NOMOUNT"
+          echo "BBG      : $USE_BBG"
+          echo "版本名   : $LOCALVERSION"
+
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/local/share/boost \
+                      /usr/lib/jvm /usr/share/swift 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bc bison flex libssl-dev libelf-dev \
+            zip unzip xz-utils zstd python3 cpio rsync \
+            device-tree-compiler lz4 kmod
+
+      - name: 准备 clang 工具链
+        id: clang
+        run: |
+          set -e
+          CLANG_ROOT="$RUNNER_TEMP/prebuilts-clang"
+          if [ ! -x "$CLANG_ROOT/active/bin/clang" ]; then
+            rm -rf "$CLANG_ROOT"
+            git clone --filter=blob:none --no-checkout --depth 1 \
+              https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+              "$CLANG_ROOT"
+            cd "$CLANG_ROOT"
+            DIRS=$(git ls-tree -d --name-only HEAD | grep '^clang-r[0-9]' || true)
+            PICK=$(echo "$DIRS" | grep -x 'clang-r596125' || echo "$DIRS" | sort -V | tail -1)
+            [ -n "$PICK" ] || { echo "::error::预编译 clang 目录为空"; exit 1; }
+            echo "选择 $PICK"
+            git sparse-checkout init --cone
+            git sparse-checkout set "$PICK"
+            git checkout
+            ln -sfn "$CLANG_ROOT/$PICK" "$CLANG_ROOT/active"
+          fi
+          CC_DIR="$CLANG_ROOT/active"
+          [ -x "$CC_DIR/bin/clang" ] || { echo "::error::找不到可用的 AOSP clang"; exit 1; }
+          echo "clang: $("$CC_DIR/bin/clang" --version | head -1)"
+          echo "dir=$CC_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: 拉取内核源码
+        run: |
+          set -e
+          git clone --filter=blob:none -b "$BRANCH" "$REPO" kernel
+          cd kernel
+          if [ -n "$CUSTOM_COMMIT" ]; then
+            git checkout "$CUSTOM_COMMIT"
+          fi
+          echo "HEAD: $(git rev-parse --short=8 HEAD)  $(git log -1 --format=%s)"
+          echo "SUBLEVEL: $(awk '/^SUBLEVEL/{print $3}' Makefile)"
+
+      - name: 注入 KernelSU（${{ inputs.kernelsu_variant }}）
+        working-directory: kernel
+        run: |
+          set -e
+          if [ "$KSU_VARIANT" = "SukiSU-Nova" ]; then
+            # SukiSU-Nova：直接克隆官方仓库再链接进 drivers/kernelsu，
+            # 不依赖 setup.sh 内部的自建 Git 源
+            git clone --depth 1 -b main https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+            ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+            grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+              echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+              sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu || true
+          else
+            git clone --depth 1 https://github.com/ENGRahsepar/BakaSU.git KernelSU
+            ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
+            grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+              echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+              sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu || true
+          fi
+          test -d KernelSU/kernel || { echo "::error::KernelSU 注入失败"; exit 1; }
+
+      - name: 应用 SUSFS
+        if: ${{ inputs.use_susfs }}
+        working-directory: kernel
+        run: |
+          set -u
+          git clone --depth 1 -b gki-android12-5.10 \
+            https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu || \
+          git clone --depth 1 -b gki-android12-5.10 \
+            https://github.com/ENGRahsepar/susfs4ksu.git /tmp/susfs4ksu
+          PATCH=$(find /tmp/susfs4ksu -name '50_add_susfs_in_gki-android12-5.10.patch' | head -1)
+          if [ -z "$PATCH" ]; then
+            echo "::warning::找不到 SUSFS 补丁，跳过 SUSFS"
+            exit 0
+          fi
+          if patch -p1 --fuzz=3 --dry-run --forward < "$PATCH" >/dev/null 2>&1; then
+            patch -p1 --fuzz=3 --forward < "$PATCH"
+            cp -r /tmp/susfs4ksu/kernel_patches/fs/* fs/ 2>/dev/null || true
+            cp -r /tmp/susfs4ksu/kernel_patches/include/* include/ 2>/dev/null || true
+            echo "SUSFS 补丁应用成功"
+          else
+            echo "::warning::SUSFS 补丁与当前源码不兼容，已跳过（不影响 Root/KPM）"
+          fi
+
+      - name: 注入 NoMount（树内没有源码时）
+        if: ${{ inputs.use_nomount }}
+        working-directory: kernel
+        run: |
+          set -e
+          if [ -d fs/nomount ]; then
+            echo "树内已有 NoMount，跳过"
+            exit 0
+          fi
+          echo "树内无 NoMount，从 ENGRahsepar 树同步"
+          git clone --depth 1 --filter=blob:none --sparse \
+            -b 16.2-rebase https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895.git /tmp/esk-nomount
+          git -C /tmp/esk-nomount sparse-checkout set fs/nomount
+          cp -r /tmp/esk-nomount/fs/nomount fs/
+          grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig || \
+            sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+          grep -q 'obj-$(CONFIG_NOMOUNT)' fs/Makefile || \
+            echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
+
+      - name: 合并配置
+        working-directory: kernel
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          scripts/kconfig/merge_config.sh -m -O "$GITHUB_WORKSPACE/out" \
+            arch/arm64/configs/gki_defconfig \
+            arch/arm64/configs/vendor/xiaomi_mt6895.config \
+            arch/arm64/configs/vendor/xaga.config
+          sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION="-'$LOCALVERSION'"|' "$GITHUB_WORKSPACE/out/.config"
+          bash "$GITHUB_WORKSPACE/scripts/set-config.sh" "$GITHUB_WORKSPACE/out/.config"
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
+          echo "--- 关键配置 ---"
+          grep -E '^CONFIG_(LOCALVERSION|KSU|KPM|NOMOUNT|ZRAM|BBG)=' "$GITHUB_WORKSPACE/out/.config" || true
+
+      - name: NoMount 编译自检
+        if: ${{ inputs.use_nomount }}
+        working-directory: kernel
+        run: |
+          export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
+          if make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 fs/nomount/nomount.o > "$GITHUB_WORKSPACE/nomount-test.log" 2>&1; then
+            echo "NoMount 编译通过"
+          else
+            echo "::warning::NoMount 与当前源码不兼容，已自动关闭"
+            tail -30 "$GITHUB_WORKSPACE/nomount-test.log"
+            rm -rf fs/nomount
+            sed -i '/nomount/d' fs/Kconfig fs/Makefile 2>/dev/null || true
+            sed -i '/^CONFIG_NOMOUNT=/d' "$GITHUB_WORKSPACE/out/.config"
+            echo "# CONFIG_NOMOUNT is not set" >> "$GITHUB_WORKSPACE/out/.config"
+            make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
+          fi
+
+      - name: 编译内核与模块
+        working-directory: kernel
+        run: |
+          set -e
+          export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            -j"$(nproc)" Image modules 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: 打包 AnyKernel3
+        run: |
+          bash scripts/package_ak3.sh
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: xaga-${{ inputs.version }}-${{ inputs.kernelsu_variant }}${{ inputs.use_kpm && '-KPM' || '' }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: 构建摘要
+        if: always()
+        run: |
+          {
+            echo "## xaga 内核构建"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 源码 | $REPO @ $BRANCH |"
+            echo "| 提交 | ${CUSTOM_COMMIT:-HEAD} |"
+            echo "| 版本名 | $LOCALVERSION |"
+            echo "| KernelSU | $KSU_VARIANT |"
+            echo "| KPM | $USE_KPM |"
+            echo "| SUSFS | $USE_SUSFS |"
+            echo "| ZRAM | $USE_ZRAM |"
+            echo "| NoMount | $USE_NOMOUNT |"
+            echo "| BBG | $USE_BBG |"
+            echo "| 结果 | ${{ job.status }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
