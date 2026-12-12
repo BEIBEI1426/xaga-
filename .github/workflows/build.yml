@@ -372,6 +372,7 @@ jobs:
 
       - name: 打包 AnyKernel3
         run: |
+          export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
           bash scripts/package_ak3.sh
 
       - name: 上传产物
