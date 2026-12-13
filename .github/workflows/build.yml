@@ -308,18 +308,28 @@ jobs:
               KSU_BRANCH=builtin
             fi
             echo "SukiSU-Nova 源: $KSU_REPO ($KSU_BRANCH)"
-            # 必须拉完整历史：Kbuild 用 git rev-list --count 计算
-            # KSU_VERSION，浅克隆会算成 3.0.997 之类，管理器判定过低。
-            git clone --filter=blob:none "$KSU_REPO" KernelSU
+            # 作者自建 Git 服务带宽有限：只拉目标分支的单层历史。
+            # KSU_VERSION 里的提交数由 Kbuild 走 Gitea API 的 X-Total-Count，
+            # 不依赖本地历史深度。
+            for attempt in 1 2 3; do
+              rm -rf KernelSU
+              timeout 600 git clone --depth 1 --single-branch -b "$KSU_BRANCH" \
+                "$KSU_REPO" KernelSU && break
+              echo "::warning::SukiSU-Nova 克隆失败（第 $attempt 次），10 秒后重试"
+              sleep 10
+            done
+            test -d KernelSU/.git || { echo "::error::SukiSU-Nova 克隆失败"; exit 1; }
             if [ -n "$KSU_COMMIT" ]; then
-              git -C KernelSU checkout --detach "$KSU_COMMIT"
-            else
-              git -C KernelSU checkout "$KSU_BRANCH"
+              git -C KernelSU fetch --depth 1 origin "$KSU_COMMIT"
+              git -C KernelSU checkout --detach FETCH_HEAD
             fi
             echo "KSU_BUILD_REF=$KSU_BRANCH" >> "$GITHUB_ENV"
             KSU_SHA=$(git -C KernelSU rev-parse HEAD)
-            KSU_CNT=$(git -C KernelSU rev-list --count main 2>/dev/null ||
-                      git -C KernelSU rev-list --count HEAD)
+            KSU_CNT=$(curl -fsS -D - -o /dev/null --max-time 60 \
+              "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1" \
+              2>/dev/null | tr -d '\r' |
+              sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
+            [ -n "$KSU_CNT" ] || KSU_CNT=$(git -C KernelSU rev-list --count HEAD)
             echo "SukiSU-Nova 提交: $KSU_SHA  $(git -C KernelSU log -1 --format=%s)"
             echo "SukiSU-Nova 标签: $(git -C KernelSU describe --tags --abbrev=0 2>/dev/null || echo none)"
             echo "KSU_VERSION 预估: $((30000 + KSU_CNT + 996))（main 提交数 $KSU_CNT）"
@@ -347,8 +357,12 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          CNT=$(git -C KernelSU rev-list --count main 2>/dev/null ||
-                git -C KernelSU rev-list --count HEAD)
+          CNT=$(curl -fsS -D - -o /dev/null --max-time 60 \
+            "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1" \
+            2>/dev/null | tr -d '\r' |
+            sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
+          [ -n "$CNT" ] || CNT=$(git -C KernelSU rev-list --count HEAD)
+          echo "SukiSU main 提交数（API）: $CNT"
           VER=$((30000 + CNT + 996))
           echo "KernelSU KSU_VERSION = $VER（管理器要求 >= 31008）"
           if [ "$VER" -lt 31008 ]; then
