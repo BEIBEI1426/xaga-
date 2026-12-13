@@ -2,24 +2,21 @@ name: xaga 设备内核构建
 
 permissions:
   contents: read
-  actions: write
 
 on:
   workflow_dispatch:
     inputs:
       # ==================== 内核源码 ====================
       kernel_source:
-        description: "内核源码线（版本 + 仓库）"
+        description: "内核源码线（目前只有 5.10.274 有验证过的官方模块模板）"
         required: true
         type: choice
         options:
-          - "5.10.269-esk-project"
-          - "5.10.274-engrahsepar"
+          - "5.10.274-verified"
           - "latest-esk-project"
-          - "latest-engrahsepar"
-        default: "5.10.269-esk-project"
+        default: "5.10.274-verified"
       custom_commit:
-        description: "指定 commit（可选，留空=用该源码线 HEAD）"
+        description: "指定 274 源码线里的完整 40 位 commit SHA（留空=固定版本用锁定 SHA）"
         required: false
         type: string
         default: ""
@@ -61,7 +58,7 @@ on:
         type: boolean
         default: false
       use_net_enhance:
-        description: "启用网络增强（BBRv3 + IPSet + Qdisc）"
+        description: "启用网络增强（IPSet + FQ Qdisc + CIFS）"
         required: false
         type: boolean
         default: false
@@ -71,9 +68,7 @@ on:
         type: choice
         options:
           - "off"
-          - "678"
-          - "123"
-          - "345"
+          - "on"
         default: "off"
 
       # ==================== 输出 ====================
@@ -94,6 +89,9 @@ jobs:
     outputs:
       repo: ${{ steps.pick.outputs.repo }}
       branch: ${{ steps.pick.outputs.branch }}
+      ref: ${{ steps.pick.outputs.ref }}
+      commit: ${{ steps.pick.outputs.commit }}
+      sublevel: ${{ steps.pick.outputs.sublevel }}
       label: ${{ steps.pick.outputs.label }}
     steps:
       - name: 选择仓库与分支
@@ -102,22 +100,20 @@ jobs:
           SRC: ${{ inputs.kernel_source }}
         run: |
           case "$SRC" in
-            "5.10.269-esk-project")
+            "5.10.274-verified")
               echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
               echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
-              echo "label=esk-269" >> "$GITHUB_OUTPUT" ;;
-            "5.10.274-engrahsepar")
-              echo "repo=https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
-              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
-              echo "label=reborn-274" >> "$GITHUB_OUTPUT" ;;
+              echo "ref=refs/tags/v4.0" >> "$GITHUB_OUTPUT"
+              echo "commit=5bf560ebb55ba873adf3f36a68e972ab3e89c58a" >> "$GITHUB_OUTPUT"
+              echo "sublevel=274" >> "$GITHUB_OUTPUT"
+              echo "label=esk-274-verified" >> "$GITHUB_OUTPUT" ;;
             "latest-esk-project")
               echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
               echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
-              echo "label=esk-head" >> "$GITHUB_OUTPUT" ;;
-            "latest-engrahsepar")
-              echo "repo=https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
-              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
-              echo "label=reborn-head" >> "$GITHUB_OUTPUT" ;;
+              echo "ref=" >> "$GITHUB_OUTPUT"
+              echo "commit=" >> "$GITHUB_OUTPUT"
+              echo "sublevel=274" >> "$GITHUB_OUTPUT"
+              echo "label=esk-head-check" >> "$GITHUB_OUTPUT" ;;
             *)
               echo "::error::未知源码线: $SRC" && exit 1 ;;
           esac
@@ -130,6 +126,9 @@ jobs:
     env:
       REPO: ${{ needs.resolve.outputs.repo }}
       BRANCH: ${{ needs.resolve.outputs.branch }}
+      PINNED_REF: ${{ needs.resolve.outputs.ref }}
+      PINNED_COMMIT: ${{ needs.resolve.outputs.commit }}
+      EXPECTED_SUBLEVEL: ${{ needs.resolve.outputs.sublevel }}
       CUSTOM_COMMIT: ${{ inputs.custom_commit }}
       KSU_VARIANT: ${{ inputs.kernelsu_variant }}
       USE_KPM: ${{ inputs.use_kpm }}
@@ -147,14 +146,34 @@ jobs:
 
       - name: 总结参数
         run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "::error::版本名只能包含字母、数字、点、下划线和连字符"
+            exit 1
+          fi
+          if [ -n "$CUSTOM_COMMIT" ] &&
+             ! printf '%s' "$CUSTOM_COMMIT" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+            echo "::error::指定 commit 必须是完整 40 位十六进制 SHA（GitHub 不支持按短 SHA fetch）"
+            exit 1
+          fi
+          if [ "$USE_KPM" = "true" ] && [ "$KSU_VARIANT" != "SukiSU-Nova" ]; then
+            echo "::error::KPM 只支持 SukiSU-Nova；BakaSU 不能同时启用 KPM"
+            exit 1
+          fi
+          if [ "$USE_ZRAM" != "true" ]; then
+            echo "::error::设备专属官方模块模板要求保留 CONFIG_ZRAM=m；当前请保持 ZRAM 开启"
+            exit 1
+          fi
           echo "源码     : $REPO @ $BRANCH"
-          echo "提交     : ${CUSTOM_COMMIT:-HEAD}"
+          echo "提交     : ${CUSTOM_COMMIT:-${PINNED_COMMIT:-HEAD}}"
           echo "KSU      : $KSU_VARIANT"
           echo "KPM      : $USE_KPM"
           echo "SUSFS    : $USE_SUSFS"
           echo "ZRAM     : $USE_ZRAM"
           echo "NoMount  : $USE_NOMOUNT"
           echo "BBG      : $USE_BBG"
+          echo "网络增强 : $USE_NET"
+          echo "Droidspaces: $DROIDSPACES"
           echo "版本名   : $VERSION_NAME"
 
       - name: 释放磁盘空间
@@ -194,8 +213,8 @@ jobs:
                 break
               fi
             done
-            [ -n "$PICK" ] || PICK=$(echo "$DIRS" | sort -V | tail -1)
-            [ -n "$PICK" ] || { echo "::error::预编译 clang 目录为空"; exit 1; }
+            [ -n "$PICK" ] ||
+              { echo "::error::找不到经过验证的 clang-r614150/r596125；拒绝回退到未知工具链"; exit 1; }
             echo "选择 $PICK"
             git sparse-checkout init --cone
             git sparse-checkout set "$PICK"
@@ -208,15 +227,47 @@ jobs:
           echo "dir=$CC_DIR" >> "$GITHUB_OUTPUT"
 
       - name: 拉取内核源码
+        id: kernel
         run: |
-          set -e
-          git clone --filter=blob:none -b "$BRANCH" "$REPO" kernel
+          set -euo pipefail
+          # 上游会 force-push 改写 16.2-rebase；固定版本用 v4.0 标签取代码，
+          # 再校验标签指向的提交，避免分支历史被改写后取到别的版本。
+          git init kernel
           cd kernel
+          git remote add origin "$REPO"
           if [ -n "$CUSTOM_COMMIT" ]; then
-            git checkout "$CUSTOM_COMMIT"
+            echo "目标提交: $CUSTOM_COMMIT"
+            git fetch --depth 1 origin "$CUSTOM_COMMIT"
+          elif [ -n "$PINNED_REF" ]; then
+            echo "目标标签: $PINNED_REF"
+            if ! git fetch --depth 1 origin "$PINNED_REF"; then
+              echo "::warning::标签 $PINNED_REF 不可用，回退到锁定提交 $PINNED_COMMIT"
+              git fetch --depth 1 origin "$PINNED_COMMIT"
+            fi
+            ACTUAL_COMMIT=$(git rev-parse "FETCH_HEAD^{commit}")
+            [ "$ACTUAL_COMMIT" = "$PINNED_COMMIT" ] || {
+              echo "::error::固定标签 $PINNED_REF 指向 $ACTUAL_COMMIT，与锁定提交 $PINNED_COMMIT 不一致"
+              exit 1
+            }
+            echo "标签提交: $ACTUAL_COMMIT"
+          else
+            echo "目标分支: $BRANCH"
+            git fetch --depth 1 origin "$BRANCH"
           fi
+          git checkout --detach FETCH_HEAD
+          ACTUAL_SUBLEVEL=$(awk '/^SUBLEVEL/{print $3}' Makefile)
+          [ -n "$EXPECTED_SUBLEVEL" ] ||
+            { echo "::error::工作流没有声明预期 SUBLEVEL"; exit 1; }
+          [ "$ACTUAL_SUBLEVEL" = "$EXPECTED_SUBLEVEL" ] || {
+            echo "::error::源码 SUBLEVEL=$ACTUAL_SUBLEVEL，与所选源码线预期 $EXPECTED_SUBLEVEL 不一致"
+            echo "::error::当前只有 5.10.274 有经过验证的官方 vendor_boot/vendor_dlkm 模块模板"
+            echo "::error::上游已 rebase 到别的版本时不能直接套用 274 模板，请先补对应模板"
+            exit 1
+          }
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
           echo "HEAD: $(git rev-parse --short=8 HEAD)  $(git log -1 --format=%s)"
-          echo "SUBLEVEL: $(awk '/^SUBLEVEL/{print $3}' Makefile)"
+          echo "SUBLEVEL: $ACTUAL_SUBLEVEL"
 
       - name: 注入 KernelSU（${{ inputs.kernelsu_variant }}）
         working-directory: kernel
@@ -237,7 +288,7 @@ jobs:
               echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
               sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu || true
+            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
           else
             git clone --depth 1 https://github.com/ENGRahsepar/BakaSU.git KernelSU
             ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
@@ -245,7 +296,7 @@ jobs:
               echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
               sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu || true
+            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu
           fi
           test -d KernelSU/kernel || { echo "::error::KernelSU 注入失败"; exit 1; }
 
@@ -254,10 +305,13 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          git clone --depth 1 -b gki-android12-5.10 \
-            https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu || \
-          git clone --depth 1 -b gki-android12-5.10 \
-            https://github.com/ENGRahsepar/susfs4ksu.git /tmp/susfs4ksu
+          rm -rf /tmp/susfs4ksu
+          if ! git clone --depth 1 -b gki-android12-5.10 \
+               https://gitlab.com/simonpunk/susfs4ksu.git /tmp/susfs4ksu; then
+            rm -rf /tmp/susfs4ksu
+            git clone --depth 1 -b gki-android12-5.10 \
+              https://github.com/ENGRahsepar/susfs4ksu.git /tmp/susfs4ksu
+          fi
           PATCH=$(find /tmp/susfs4ksu -name '50_add_susfs_in_gki-android12-5.10.patch' | head -1)
           if [ -z "$PATCH" ]; then
             echo "::error::找不到 SUSFS 补丁"
@@ -284,12 +338,23 @@ jobs:
             exit 0
           fi
           echo "树内无 NoMount，从 ENGRahsepar 树同步"
-          git clone --depth 1 --filter=blob:none --sparse \
-            -b 16.2-rebase https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895.git /tmp/esk-nomount
+          NOMOUNT_COMMIT=23996a6bb697943957ecef52f5f84149b958ea1b
+          rm -rf /tmp/esk-nomount
+          # 只取固定提交里的 fs/nomount：浅克隆 + 稀疏检出，不拉整段历史
+          git init --quiet /tmp/esk-nomount
+          git -C /tmp/esk-nomount remote add origin \
+            https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895.git
+          git -C /tmp/esk-nomount fetch --depth 1 --filter=blob:none \
+            origin "$NOMOUNT_COMMIT"
+          git -C /tmp/esk-nomount sparse-checkout init --cone
           git -C /tmp/esk-nomount sparse-checkout set fs/nomount
+          git -C /tmp/esk-nomount checkout --detach FETCH_HEAD
+          test -f /tmp/esk-nomount/fs/nomount/Kconfig
           cp -r /tmp/esk-nomount/fs/nomount fs/
+          # fs/Kconfig 里有多个 endmenu，用 sed 插在 endmenu 前会重复定义 5 次；
+          # 直接在文件末尾追加一次，Kconfig 允许在顶层 source。
           grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig || \
-            sed -i '/^endmenu/i source "fs/nomount/Kconfig"' fs/Kconfig
+            printf '\nsource "fs/nomount/Kconfig"\n' >> fs/Kconfig
           grep -q 'obj-$(CONFIG_NOMOUNT)' fs/Makefile || \
             echo 'obj-$(CONFIG_NOMOUNT) += nomount/' >> fs/Makefile
 
@@ -297,7 +362,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          # 相机 frame-sync 驱动里的两个 4KB 栈缓冲：clang 22 下
+          # 相机 frame-sync 驱动里的两个 4KB 栈缓冲：clang 22/23 下
           # -Werror=frame-larger-than 直接断编译（上游 ESK f8e3dbe2 已删除）
           F=drivers/misc/mediatek/imgsensor/src-v4l2/frame-sync/frame_sync_console.c
           if [ -f "$F" ] && grep -q 'char str_buf\[PAGE_SIZE\] = {0};' "$F"; then
@@ -342,48 +407,103 @@ jobs:
               exit 1
             fi
           }
+          require_yes KSU
+          require_yes KALLSYMS
+          require_yes KALLSYMS_ALL
+          require_yes MODVERSIONS
+          require_yes LTO
+          require_yes LTO_CLANG
           require_yes LTO_CLANG_THIN
+          require_no LTO_CLANG_FULL
+          require_no LTO_NONE
           require_yes CFI_CLANG
           require_yes CFI_CLANG_SHADOW
+          require_no CFI_PERMISSIVE
           require_yes SHADOW_CALL_STACK
           require_no TRIM_UNUSED_KSYMS
           require_no ARM64_PTR_AUTH
+          require_no ARM64_BTI_KERNEL
           require_no STACKPROTECTOR_PER_TASK
+          require_no MODULE_SIG
+          require_no MODULE_COMPRESS
+          require_no RANDSTRUCT
+          require_no KASAN
+          require_no KCSAN
+          require_no UBSAN
           if [ "$USE_KPM" = "true" ]; then
             require_yes KPM
+          else
+            require_no KPM
+          fi
+          if [ "$USE_NOMOUNT" = "true" ]; then
+            require_yes NOMOUNT
+          else
+            require_no NOMOUNT
           fi
           if [ "$USE_ZRAM" = "true" ]; then
-            grep -qE '^CONFIG_ZRAM=[my]$' "$CFG" || {
-              echo "::error::ZRAM 未启用"
+            grep -qx 'CONFIG_ZRAM=m' "$CFG" || {
+              echo "::error::ZRAM 必须是 =m，官方模板需要 zram.ko 模块"
               exit 1
             }
+            grep -qx 'CONFIG_ZSMALLOC=m' "$CFG" || {
+              echo "::error::ZSMALLOC 必须是 =m，官方模板需要 zsmalloc.ko 模块"
+              exit 1
+            }
+          else
+            require_no ZRAM
           fi
           if [ "$USE_SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y' "$GITHUB_WORKSPACE/out/.config" || {
               echo "::error::要求启用 SUSFS，但最终配置里没有 CONFIG_KSU_SUSFS=y"
               exit 1
             }
-            grep -q '^CONFIG_KSU_SUSFS_INLINE_HOOK=y' "$GITHUB_WORKSPACE/out/.config" || {
-              echo "::error::SUSFS 内联钩子未启用"
-              exit 1
-            }
+            # INLINE_HOOK 是 SukiSU-Nova builtin-new 的专属选项；BakaSU
+            # 直接把 SUSFS 当作一种 hook choice，没有这个配置名。
+            if [ "$KSU_VARIANT" = "SukiSU-Nova" ]; then
+              grep -q '^CONFIG_KSU_SUSFS_INLINE_HOOK=y' "$GITHUB_WORKSPACE/out/.config" || {
+                echo "::error::SukiSU-Nova 的 SUSFS 内联钩子未启用"
+                exit 1
+              }
+            fi
+          else
+            require_no KSU_SUSFS
+          fi
+          if [ "$USE_BBG" = "true" ]; then
+            require_yes BBG
+          else
+            require_no BBG
+          fi
+          if [ "$DROIDSPACES" != "off" ]; then
+            for k in NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS SYSVIPC \
+                     POSIX_MQUEUE CGROUP_DEVICE SECCOMP SECCOMP_FILTER \
+                     OVERLAY_FS DEVTMPFS BRIDGE NF_NAT; do
+              grep -qE "^CONFIG_${k}=[my]$" "$CFG" || {
+                echo "::error::Droidspaces 要求 CONFIG_${k} 已启用"
+                exit 1
+              }
+            done
+          fi
+          if [ "$USE_NET" = "true" ]; then
+            for k in IP_SET NET_SCH_FQ CIFS; do
+              grep -qE "^CONFIG_${k}=[my]$" "$CFG" || {
+                echo "::error::网络增强要求 CONFIG_${k} 已启用"
+                exit 1
+              }
+            done
           fi
 
       - name: NoMount 编译自检
         if: ${{ inputs.use_nomount }}
         working-directory: kernel
         run: |
+          set -euo pipefail
           export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
           if make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 fs/nomount/nomount.o > "$GITHUB_WORKSPACE/nomount-test.log" 2>&1; then
             echo "NoMount 编译通过"
           else
-            echo "::warning::NoMount 与当前源码不兼容，已自动关闭"
+            echo "::error::NoMount 与当前源码不兼容；已选择启用，拒绝静默关闭"
             tail -30 "$GITHUB_WORKSPACE/nomount-test.log"
-            rm -rf fs/nomount
-            sed -i '/nomount/d' fs/Kconfig fs/Makefile 2>/dev/null || true
-            sed -i '/^CONFIG_NOMOUNT=/d' "$GITHUB_WORKSPACE/out/.config"
-            echo "# CONFIG_NOMOUNT is not set" >> "$GITHUB_WORKSPACE/out/.config"
-            make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
+            exit 1
           fi
 
       - name: 编译内核与模块
@@ -414,14 +534,35 @@ jobs:
 
       - name: 打包 AnyKernel3
         run: |
+          set -euo pipefail
           export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
           bash scripts/package_ak3.sh
+
+      - name: 生成构建信息
+        run: |
+          set -euo pipefail
+          export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
+          KVER=$(make -s -C kernel O="$GITHUB_WORKSPACE/out" kernelrelease)
+          {
+            echo "source_repo=$REPO"
+            echo "source_branch=$BRANCH"
+            echo "source_commit=${{ steps.kernel.outputs.commit }}"
+            echo "kernelrelease=$KVER"
+            echo "kernelsu_variant=$KSU_VARIANT"
+            echo "kernelsu_commit=$(git -C kernel/KernelSU rev-parse HEAD)"
+            echo "susfs_commit=$(git -C /tmp/susfs4ksu rev-parse HEAD 2>/dev/null || echo disabled)"
+            echo "clang=$(clang --version | head -1)"
+            echo "version_name=$VERSION_NAME"
+          } > dist/BUILD_INFO.txt
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+          cat dist/BUILD_INFO.txt
+          cat dist/SHA256SUMS.txt
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: xaga-${{ inputs.version }}-${{ inputs.kernelsu_variant }}${{ inputs.use_kpm && '-KPM' || '' }}
-          path: dist/*.zip
+          name: xaga-${{ inputs.version }}-${{ inputs.kernelsu_variant }}${{ inputs.use_kpm && '-KPM' || '' }}-AnyKernel3
+          path: dist/*
           if-no-files-found: error
 
       - name: 构建摘要
@@ -433,7 +574,7 @@ jobs:
             echo "| 项 | 值 |"
             echo "|---|---|"
             echo "| 源码 | $REPO @ $BRANCH |"
-            echo "| 提交 | ${CUSTOM_COMMIT:-HEAD} |"
+            echo "| 提交 | ${{ steps.kernel.outputs.commit }} |"
             echo "| 版本名 | $VERSION_NAME |"
             echo "| KernelSU | $KSU_VARIANT |"
             echo "| KPM | $USE_KPM |"
@@ -441,5 +582,7 @@ jobs:
             echo "| ZRAM | $USE_ZRAM |"
             echo "| NoMount | $USE_NOMOUNT |"
             echo "| BBG | $USE_BBG |"
+            echo "| 网络增强 | $USE_NET |"
+            echo "| Droidspaces | $DROIDSPACES |"
             echo "| 结果 | ${{ job.status }} |"
           } >> "$GITHUB_STEP_SUMMARY"

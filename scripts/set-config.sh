@@ -25,8 +25,11 @@ unset_cfg() {
 set_cfg CONFIG_KSU y
 set_cfg CONFIG_KALLSYMS_ALL y
 unset_cfg CONFIG_MODULE_SIG
+# modules_install 必须留下未压缩的 .ko，否则打包脚本按 *.ko 找不到模块
+unset_cfg CONFIG_MODULE_COMPRESS
 
-# Actions runner 没有原厂 abi_symbollist.raw，保留完整导出符号。
+# GitHub Actions 没有原厂 abi_symbollist.raw。若继续裁剪未使用导出符号，
+# gpueb/ged/mali_kbase 等厂商模块会因符号缺失而加载失败，最终卡在开机动画。
 unset_cfg CONFIG_TRIM_UNUSED_KSYMS
 
 # ---- Polly 关闭 ----
@@ -40,6 +43,7 @@ unset_cfg CONFIG_LLVM_POLLY
 # ThinLTO（CONFIG_LTO_CLANG_THIN=y）。Full LTO 会改变代码布局，
 # 与官方镜像和厂商模块的兼容性不一致。
 unset_cfg CONFIG_LTO_CLANG_FULL
+unset_cfg CONFIG_LTO_NONE
 set_cfg CONFIG_LTO_CLANG_THIN y
 
 # clang 22 把 net/bluetooth/rfcomm/core.c 的 rfcomm_run 内联后算到 5664 字节，
@@ -90,6 +94,9 @@ fi
 if [ "${USE_NOMOUNT:-true}" = "true" ]; then
   set_cfg CONFIG_NOMOUNT y
   echo "NoMount: 已启用"
+else
+  unset_cfg CONFIG_NOMOUNT
+  echo "NoMount: 已关闭"
 fi
 
 # ---- ZRAM（保持厂商默认的模块化，只确保压缩算法可用）----
@@ -100,12 +107,19 @@ if [ "${USE_ZRAM:-true}" = "true" ]; then
   set_cfg CONFIG_LZ4_COMPRESS y
   set_cfg CONFIG_LZ4_DECOMPRESS y
   echo "ZRAM: 已启用（LZ4）"
+else
+  unset_cfg CONFIG_ZRAM
+  unset_cfg CONFIG_ZSMALLOC
+  echo "ZRAM: 已关闭"
 fi
 
 # ---- BBG（默认关闭）----
 if [ "${USE_BBG:-false}" = "true" ]; then
   set_cfg CONFIG_BBG y
   echo "BBG: 已启用"
+else
+  unset_cfg CONFIG_BBG
+  echo "BBG: 已关闭"
 fi
 
 # ---- Droidspaces / 容器 ----

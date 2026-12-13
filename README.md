@@ -2,14 +2,18 @@
 
 给 Redmi Note 11T Pro / POCO X4 GT（`xaga`，MT6895）用的 GitHub Actions 内核构建。
 和通用 GKI 仓库不同，这里拉的是 **xaga 厂商源码树**，带设备相机、触摸、充电等驱动，
-所以刷完相机不会崩。
+目标是在使用较新 5.10 内核时保持原厂相机和厂商模块可用。
 
 ## 用之前要知道
 
 - 编译在 GitHub 的机器上跑，公开仓库不花额度，一次大约 60 到 120 分钟。
 - 产物是设备专属 AnyKernel3，只能刷 `xaga / xagain / xagapro / xagaproin`。
-- 只替换 boot 内核 + vendor_dlkm 模块，不动 userdata，不清数据。
-- 刷之前先留好能救回来的 boot，出问题用 `RESTORE_ESK274.bat` 回滚。
+- 目前只验证了 **5.10.274**：内核源码固定为 `esk-project/android_kernel_xiaomi_mt6895` 的 `v4.0` 标签（提交 `5bf560eb`），它和 ESK v4.0.1 官方 274 包的模块集合与 `__versions` CRC 完全一致。
+- 上游 `16.2-rebase` 已经被 rebase 到 5.10.269，旧的 270 模块模板不能套到 269 上；仓库会在源码 SUBLEVEL 不是 274 时直接失败，避免生成有启动风险的包。
+- `ENGRahsepar/android_kernel_xiaomi_mt6895` 的 274 树使用另一套配置（HZ=250、NR_CPUS=32、多出 8 个调试模块、默认 LTO_NONE），与 ESK v4.0.1 官方模块不兼容，因此不再作为源码线。
+- AK3 会一起更新 boot、vendor_boot 和 vendor_dlkm。自定义版本名会产生 `5.10.274-bei-12.12/5bf560eb` 这样的内核版本，和官方模块的 `-esk` 不同；如果只换 boot/vendor_dlkm 而保留官方 vendor_boot，第一阶段模块会因 vermagic 不一致加载失败，这是之前卡 MI 的关键风险之一。
+- 仍然建议从同一批 ESK v4.0.1（5.10.274）的 vendor_boot 基线开始，并先在电脑上刷入、确认分区正常，再用 AK3 更新三处模块。不要拿原厂 226 的 vendor_boot 直接硬配 274 内核。
+- 不处理 userdata，不清数据。刷写前必须保留经过哈希校验的 boot、vendor_boot 和 super 回退镜像。
 
 ## 怎么用
 
@@ -19,23 +23,27 @@
 
 | 参数 | 说明 |
 |---|---|
-| 内核源码线 | `5.10.269-esk-project` 和你手机同源，最稳；`5.10.274-engrahsepar` 功能最全；`latest-*` 跟随该线最新提交 |
-| 指定 commit | 留空用该线最新；想固定版本就填完整 SHA |
+| 内核源码线 | `5.10.274-verified` 是已验证的固定版本；`latest-esk-project` 跟随 `16.2-rebase` 当前 HEAD，只有 HEAD 仍是 5.10.274 时才能打包（当前是 269，因此该选项会安全失败） |
+| 指定 commit | 留空时固定版本用锁定 SHA、`latest-*` 用分支 HEAD；只能填 274 源码线里的完整 40 位 SHA |
 | KernelSU 变体 | `SukiSU-Nova`（支持 KPM）或 `BakaSU` |
 | KPM | 默认开 |
 | SUSFS | 默认开 |
-| ZRAM | 默认开（LZ4） |
+| ZRAM | 默认开（LZ4）；当前官方模块模板要求保持开启 |
 | NoMount | 默认开 |
-| BBG | 默认关（MTK 平台不建议） |
-| 版本名 | 默认 `bei-12.12`，显示为 `5.10.269-bei-12.12` |
+| BBG | 默认关（MTK 平台不建议；当前 274 源码树没有该选项，开启会在配置检查阶段报错） |
+| 网络增强 | 默认关（IPSet + FQ Qdisc + CIFS） |
+| Droidspaces | 默认关（开启会补命名空间和容器相关配置） |
+| 版本名 | 默认 `bei-12.12`，显示为 `5.10.274-bei-12.12/5bf560eb` |
 
-4. 跑完在 Artifacts 里下载 `xaga-*.zip`，进 Recovery 用 `adb sideload` 刷入。
+4. 跑完在 Artifacts 里下载整组文件：`xaga-*.zip`、`SHA256SUMS.txt`、`BUILD_INFO.txt`。
+5. 先核对 `SHA256SUMS.txt`，保留可用的 boot/vendor_boot/super 回退镜像，再从 ESK 274 的 vendor_boot 基线进 Recovery 刷 `xaga-*-AnyKernel3.zip`。刷机会更新 boot、vendor_boot、vendor_dlkm 三个分区。
 
 ## 跟上游更新
 
-- 选 `最新 · xxx HEAD` 就是跟随该源码线最新提交，每次运行都会重新拉。
-- 想固定某个历史版本，把 `指定 commit` 填成对应 SHA。
-- 上游源码树更新后（比如 esk-project 从 269 合到 270），重新跑一次即可。
+- `5.10.274-verified` 按 `v4.0` 标签取代码，并校验标签提交必须是 `5bf560eb`，不会因为上游 force-push 而漂移。
+- `latest-esk-project` 每次运行都重新拉 `16.2-rebase` 的 HEAD；HEAD 不是 5.10.274 时会在拉源码阶段直接报错，不会继续套 274 模板。
+- 想固定或切换某个 274 历史版本，把 `指定 commit` 填成对应完整 40 位 SHA；提交可以不在当前分支上，工作流会按 SHA 直接 fetch。非 274 提交会因缺少匹配模板而安全失败。
+- `BUILD_INFO.txt` 会记录实际源码、KernelSU、SUSFS、clang 和 kernelrelease，便于复核产物来源。
 
 ## 目录
 
@@ -43,14 +51,20 @@
 .github/workflows/build.yml   构建流程
 scripts/set-config.sh         功能开关写进 .config
 scripts/package_ak3.sh        打包 AnyKernel3
+scripts/patch_ak3_template.py 定向修改 AK3 模板并断言结果
+scripts/validate_module_layout.py  校验模块分区、加载清单和依赖
+scripts/check_module_abi.py   校验模块 __versions 符号 CRC
 scripts/ksu_post_setup.sh     KernelSU 版本标识校准
 ```
 
 ## 出问题怎么看
 
 - 编译日志在 Actions 页面，`编译内核与模块` 那一步。
-- 打包阶段会打印 `模块分类: vendor_boot=xx vendor_dlkm=xx 合计=xx`，正常应该是 600 上下。
-- 刷完进系统后核对：`adb shell uname -r` 应该显示 `5.10.xxx-bei-12.12`。
+- 打包阶段会打印官方模块布局。5.10.274 是 vendor_boot 182 / vendor_dlkm 417，其中 182 个模块同时存在于两个分区，去重后是 417 个不同模块。
+- 官方 274 的加载数是 vendor_boot 159 条、vendor_dlkm 168 条；vendor_dlkm 其余模块由 HAL 按需加载，不能把全部 `.ko` 都塞进开机清单。模块集合与官方模板不一致时，构建会直接失败。
+- 5.10.274 打包时还会逐个比较模块 `__versions` 符号 CRC；任何模块与原厂 ABI 不一致都会停止打包。
+- AK3 必须保留官方 `modules.load`、`modules.load.recovery`、`modules.dep`、`modules.alias` 和 `modules.softdep`，不能按字母排序或把全部模块塞进开机清单。
+- 刷完进系统后核对：`adb shell uname -r` 应显示类似 `5.10.274-bei-12.12/5bf560eb`；末尾的 `/5bf560eb` 来自 `LOCALVERSION_AUTO`，属于正常现象。
 
 ## 上游来源
 
@@ -58,16 +72,10 @@ scripts/ksu_post_setup.sh     KernelSU 版本标识校准
 
 | 项目 | 地址 |
 |---|---|
-| 内核源码（`-esk` 线，5.10.269） | https://github.com/esk-project/android_kernel_xiaomi_mt6895 |
-| 内核源码（ESK Reborn 线，5.10.274） | https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895 |
-| ESK Reborn 发布页 / AK3 模板 | https://github.com/ENGRahsepar/ESK-Kernel-Reborn-Releases |
-| KernelSU（SukiSU Ultra） | https://github.com/SukiSU-Ultra/SukiSU-Ultra |
+| 内核源码（已验证 5.10.274，commit `5bf560eb`） | https://github.com/esk-project/android_kernel_xiaomi_mt6895 |
+| 内核源码（ESK Reborn 分支，配置与官方 274 不一致，仅作参考） | https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895 |
+| ESK 官方发布页 / AK3 模板 | https://github.com/ESK-Project/esk-releases |
+| KernelSU（SukiSU-Nova） | https://github.com/SukiSU-Nova/SukiSU-Nova |
 | SUSFS | https://gitlab.com/simonpunk/susfs4ksu |
 | AnyKernel3 原项目 | https://github.com/osm0sis/AnyKernel3 |
 | Linux 5.10 稳定分支 | https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git |
-
-## 跟上游更新
-
-- `latest-esk-project` / `latest-engrahsepar` 每次运行都会重新拉上游最新提交。
-- 上游内核合并新的 5.10.x 之后，直接重跑一次即可，不需要改本仓库。
-- 想固定到某个版本，把 `指定 commit` 填成对应上游的完整 SHA。

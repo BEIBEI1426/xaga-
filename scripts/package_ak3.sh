@@ -1,152 +1,222 @@
 #!/bin/bash
-# 把 out/ 里的 Image + 模块打包成设备专属 AnyKernel3
+# 把 out/ 里的 Image + 模块打包成设备专属 AnyKernel3（boot/vendor_boot/vendor_dlkm）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KSRC="${KSRC:-$ROOT/kernel}"
 OUT="${OUT_DIR:-$ROOT/out}"
-DIST="$ROOT/dist"
-WORK="$ROOT/work"
+DIST="${DIST_DIR:-$ROOT/dist}"
+WORK="${WORK_DIR:-$ROOT/work}"
 
 mkdir -p "$DIST" "$WORK"
 
-IMAGE="$OUT/arch/arm64/boot/Image"
+IMAGE="${IMAGE:-$OUT/arch/arm64/boot/Image}"
 [ -f "$IMAGE" ] || { echo "::error::找不到 $IMAGE"; exit 1; }
 
-KV=$(make -s -C "$KSRC" O="$OUT" kernelrelease)
+KV="${KV:-$(make -s -C "$KSRC" O="$OUT" kernelrelease)}"
 echo "kernelrelease: $KV"
 KV_SAFE=$(printf '%s' "$KV" | tr '/' '_')
+SUBLEVEL=$(awk '/^SUBLEVEL/{print $3}' "$KSRC/Makefile")
+case "$SUBLEVEL" in
+  274) MODULE_TEMPLATE=official-274 ;;
+  269|270)
+    echo "::error::5.10.$SUBLEVEL 没有经过验证的官方模块分区模板，拒绝打包"
+    echo "::error::上游 16.2-rebase 已经 rebase 过，旧的 270 模板不能套到 269 上"
+    echo "::error::需要先用对应版本的 vendor_boot 镜像生成并验证模板；当前只支持 5.10.274"
+    exit 1
+    ;;
+  *)
+    echo "::error::没有与 5.10.$SUBLEVEL 匹配的官方模块分区模板"
+    exit 1
+    ;;
+esac
+echo "模块分区模板: $MODULE_TEMPLATE"
 
 # ---------- 安装模块 ----------
 MODROOT="$WORK/modules"
-rm -rf "$MODROOT"
-mkdir -p "$MODROOT"
-make -C "$KSRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-  INSTALL_MOD_PATH="$MODROOT" INSTALL_MOD_STRIP=1 modules_install
-MODDIR="$MODROOT/lib/modules/$KV"
+if [ -n "${MODDIR:-}" ]; then
+  echo "使用预生成模块目录: $MODDIR"
+else
+  rm -rf "$MODROOT"
+  mkdir -p "$MODROOT"
+  make -C "$KSRC" O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+    INSTALL_MOD_PATH="$MODROOT" INSTALL_MOD_STRIP=1 modules_install
+  MODDIR="$MODROOT/lib/modules/$KV"
+fi
 [ -d "$MODDIR" ] || { echo "::error::模块安装目录不存在: $MODDIR"; exit 1; }
 
-# ---------- AK3 模板（ESK 0.3，逻辑已在该设备验证）----------
+# ---------- AK3 模板（xaga 官方 5.10.274 分区布局）----------
+fetch_checked() {
+  local url="$1" destination="$2" expected="$3"
+  if [ ! -f "$destination" ] ||
+     ! echo "$expected  $destination" | sha256sum -c - >/dev/null 2>&1; then
+    rm -f "$destination"
+    curl --retry 3 --retry-delay 2 -fL -o "$destination" "$url"
+  fi
+  echo "$expected  $destination" | sha256sum -c -
+}
+
 TPL="$WORK/ak3"
-if [ ! -f "$TPL/anykernel.sh" ]; then
-  rm -rf "$TPL"
-  curl -fL -o "$WORK/tpl.zip" \
-    "https://github.com/ENGRahsepar/ESK-Kernel-Reborn-Releases/releases/download/0.3/ESK-Reborn-5.10.270-KSU-SUSFS-213d9b3599c2-AnyKernel3.zip"
-  unzip -q "$WORK/tpl.zip" -d "$TPL"
+TPL_ZIP="$WORK/tpl.zip"
+TEMPLATE_ZIP_SHA256="5fdd590cb5619ca05768e6b20fdc59771c7075f581cddd34cb5936e65b150707"
+fetch_checked \
+  "https://github.com/ESK-Project/esk-releases/releases/download/v4.0.1/ESK-v4.0.1-xaga-ksu-susfs-5.10.274-AnyKernel3.zip" \
+  "$TPL_ZIP" "$TEMPLATE_ZIP_SHA256"
+
+# 模板每次都必须从校验过的原包重新展开。之前复用 $TPL 会把已经改过的
+# anykernel.sh 当成原始模板，第二次运行必然触发“匹配次数为 0”的失败。
+rm -rf "$TPL"
+mkdir -p "$TPL"
+unzip -q "$TPL_ZIP" -d "$TPL"
+[ -f "$TPL/anykernel.sh" ] ||
+  { echo "::error::AK3 模板缺少 anykernel.sh"; exit 1; }
+
+echo "b8fdf188c0d8eb3a14bd3a58447b0f4d8a0f8bd61082478178196d717ac2a86f  $TPL/module.tar.xz" |
+  sha256sum -c -
+
+# Android 的第一阶段和第二阶段模块布局不是按 modules.load 简单二选一：
+# 同一个模块可能同时存在于 vendor_boot 与 vendor_dlkm，而 vendor_dlkm
+# 中也有大量只供 HAL 按需 modprobe 的模块，不能全部塞进 modules.load。
+# 因此直接继承官方 274 的完整目录、加载清单和依赖元数据，仅替换 .ko。
+# boot 的 LOCALVERSION 会与官方 -esk 不同，所以 vendor_boot 的模块也必须
+# 与本内核同批替换，不能只改 boot 和 vendor_dlkm，否则第一阶段模块会因
+# vermagic 不一致而无法加载。
+STOCK="$WORK/template_modules"
+STAGE="$WORK/stage"
+rm -rf "$STOCK" "$STAGE"
+mkdir -p "$STOCK" "$STAGE"
+tar -xJf "$TPL/module.tar.xz" -C "$STOCK"
+cp -a "$STOCK/vendor_boot" "$STOCK/vendor_dlkm" "$STAGE/"
+python3 "$ROOT/scripts/validate_module_layout.py" "$STOCK" "$STAGE"
+
+BUILT_NAMES="$WORK/built-module-names.txt"
+STOCK_NAMES="$WORK/template-module-names.txt"
+find "$MODDIR" -type f -name '*.ko' -printf '%f\n' | LC_ALL=C sort >"$BUILT_NAMES"
+find "$STOCK" -type f -name '*.ko' -printf '%f\n' | LC_ALL=C sort -u >"$STOCK_NAMES"
+
+duplicates=$(uniq -d "$BUILT_NAMES" || true)
+[ -z "$duplicates" ] || {
+  echo "::error::编译输出存在同名模块，无法安全映射到分区:"
+  printf '%s\n' "$duplicates"
+  exit 1
+}
+
+missing=$(comm -23 "$STOCK_NAMES" "$BUILT_NAMES")
+extra=$(comm -13 "$STOCK_NAMES" "$BUILT_NAMES")
+if [ -n "$missing$extra" ]; then
+  echo "::error::本次模块集合与官方模板不一致，拒绝生成有启动风险的包"
+  [ -z "$missing" ] || {
+    echo "模板有、本次未编译:"
+    printf '%s\n' "$missing"
+  }
+  [ -z "$extra" ] || {
+    echo "本次多出、模板没有:"
+    printf '%s\n' "$extra"
+  }
+  exit 1
 fi
 
-# ---------- 保留模板里的原厂模块加载顺序 ----------
-STOCK_LISTS="$WORK/template_modules"
-rm -rf "$STOCK_LISTS"
-mkdir -p "$STOCK_LISTS"
-tar -xJf "$TPL/module.tar.xz" -C "$STOCK_LISTS" \
-  vendor_boot/lib/modules/modules.load \
-  vendor_dlkm/lib/modules/modules.load
-VB_LIST="$STOCK_LISTS/vendor_boot/lib/modules/modules.load"
+declare -A BUILT_PATH
+while IFS= read -r -d '' ko; do
+  BUILT_PATH["${ko##*/}"]="$ko"
+done < <(find "$MODDIR" -type f -name '*.ko' -print0)
 
-# ---------- 分类组装 ----------
-STAGE="$WORK/stage"
-rm -rf "$STAGE"
-mkdir -p "$STAGE/vendor_dlkm/lib/modules" "$STAGE/vendor_boot/lib/modules"
-
-vb=0; dlkm=0
-while IFS= read -r ko; do
-  name=$(basename "$ko")
-  if grep -qxF "$name" "$VB_LIST"; then
-    cp "$ko" "$STAGE/vendor_boot/lib/modules/"
-    vb=$((vb+1))
-  else
-    cp "$ko" "$STAGE/vendor_dlkm/lib/modules/"
-    dlkm=$((dlkm+1))
-  fi
-done < <(find "$MODDIR" -name '*.ko')
-
-echo "模块分类: vendor_boot=$vb  vendor_dlkm=$dlkm  合计=$((vb+dlkm))"
-[ $((vb+dlkm)) -gt 0 ] || { echo "::error::没有找到任何 .ko"; exit 1; }
-
-for d in vendor_boot vendor_dlkm; do
-  for f in "$MODDIR"/modules.dep "$MODDIR"/modules.alias "$MODDIR"/modules.softdep "$MODDIR"/modules.order; do
-    if [ -f "$f" ]; then cp "$f" "$STAGE/$d/lib/modules/"; fi
-  done
-done
-
-# modules_install 不会生成 Android 的 modules.load。优先沿用模板里的
-# 原厂加载顺序，只保留本次实际编译出的模块，再把新增模块补到末尾。
-for d in vendor_boot vendor_dlkm; do
-  MODSTAGE="$STAGE/$d/lib/modules"
-  LOAD_TMP="$MODSTAGE/modules.load.tmp"
-  : > "$LOAD_TMP"
-
-  STOCK_LOAD="$STOCK_LISTS/$d/lib/modules/modules.load"
-  if [ -f "$STOCK_LOAD" ]; then
-    while IFS= read -r entry; do
-      entry="${entry%%#*}"
-      read -r name _ <<< "$entry"
-      [ -n "$name" ] || continue
-      name=$(basename "$name")
-      case "$name" in
-        *.ko) ;;
-        *) name="$name.ko" ;;
-      esac
-      if [ -f "$MODSTAGE/$name" ]; then
-        printf '%s\n' "$name" >> "$LOAD_TMP"
-      fi
-    done < "$STOCK_LOAD"
-  fi
-
-  # modules.order 中的新增模块保持 Kbuild 的稳定顺序。
-  while IFS= read -r entry; do
-    name=$(basename "$entry")
-    if [ -f "$MODSTAGE/$name" ] && ! grep -qxF "$name" "$LOAD_TMP"; then
-      printf '%s\n' "$name" >> "$LOAD_TMP"
-    fi
-  done < "$MODDIR/modules.order"
-
-  # 防御性兜底：确保每个 .ko 都出现在 modules.load 中。
-  while IFS= read -r ko; do
-    name=$(basename "$ko")
-    if ! grep -qxF "$name" "$LOAD_TMP"; then
-      printf '%s\n' "$name" >> "$LOAD_TMP"
-    fi
-  done < <(find "$MODSTAGE" -maxdepth 1 -name '*.ko' | sort)
-
-  actual_count=$(find "$MODSTAGE" -maxdepth 1 -name '*.ko' | wc -l)
-  listed_count=$(wc -l < "$LOAD_TMP")
-  [ "$actual_count" -eq "$listed_count" ] || {
-    echo "::error::$d modules.load 条目数不一致: ko=$actual_count load=$listed_count"
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  found=0
+  while IFS= read -r -d '' target; do
+    install -m 0644 "${BUILT_PATH[$name]}" "$target"
+    found=1
+  done < <(find "$STAGE" -type f -name "$name" -print0)
+  [ "$found" -eq 1 ] || {
+    echo "::error::官方模板中没有可替换路径: $name"
     exit 1
   }
-  mv "$LOAD_TMP" "$MODSTAGE/modules.load"
-  cp "$MODSTAGE/modules.load" "$MODSTAGE/modules.load.recovery"
+done <"$STOCK_NAMES"
+
+while IFS= read -r -d '' staged; do
+  name="${staged##*/}"
+  cmp -s "$staged" "${BUILT_PATH[$name]}" || {
+    echo "::error::模块替换后内容不一致: $staged"
+    exit 1
+  }
+done < <(find "$STAGE" -type f -name '*.ko' -print0)
+
+if [ "${VERIFY_MODULE_VERMAGIC:-true}" = "true" ]; then
+  while IFS= read -r -d '' ko; do
+    vermagic=$(modinfo -F vermagic "$ko")
+    [ "${vermagic%% *}" = "$KV" ] || {
+      echo "::error::模块 vermagic 与本批内核不一致: ${ko##*/}: $vermagic"
+      exit 1
+    }
+  done < <(find "$STAGE" -type f -name '*.ko' -print0)
+fi
+
+python3 "$ROOT/scripts/check_module_abi.py" \
+  "$STAGE/vendor_boot/lib/modules" "$STOCK/vendor_boot/lib/modules"
+python3 "$ROOT/scripts/check_module_abi.py" \
+  "$STAGE/vendor_dlkm/lib/modules" "$STOCK/vendor_dlkm/lib/modules"
+
+vb_files=$(find "$STAGE/vendor_boot" -type f -name '*.ko' | wc -l)
+dlkm_files=$(find "$STAGE/vendor_dlkm" -type f -name '*.ko' | wc -l)
+echo "官方模块布局: vendor_boot=$vb_files  vendor_dlkm=$dlkm_files"
+
+for d in vendor_boot vendor_dlkm; do
+  load="$STAGE/$d/lib/modules/modules.load"
+  [ -f "$load" ] || {
+    echo "::error::官方模板缺少 $d/modules.load"
+    exit 1
+  }
+  while IFS= read -r entry; do
+    entry="${entry%%#*}"
+    read -r name _ <<<"$entry"
+    [ -n "$name" ] || continue
+    case "$name" in
+      *.ko) ;;
+      *)
+        echo "::error::$d/modules.load 条目缺少 .ko 后缀: $name"
+        exit 1
+        ;;
+    esac
+    [ -f "$STAGE/$d/lib/modules/$name" ] || {
+      echo "::error::$d/modules.load 引用了不存在的模块: $name"
+      exit 1
+    }
+  done <"$load"
+
+  recovery="$STAGE/$d/lib/modules/modules.load.recovery"
+  if [ -f "$recovery" ]; then
+    while IFS= read -r entry; do
+      entry="${entry%%#*}"
+      read -r name _ <<<"$entry"
+      [ -n "$name" ] || continue
+      case "$name" in
+        *.ko) ;;
+        *)
+          echo "::error::$d/modules.load.recovery 条目缺少 .ko 后缀: $name"
+          exit 1
+          ;;
+      esac
+      [ -f "$STAGE/$d/lib/modules/$name" ] || {
+        echo "::error::$d/modules.load.recovery 引用了不存在的模块: $name"
+        exit 1
+      }
+    done <"$recovery"
+  fi
 done
 
 # ---------- 替换内核与模块 ----------
 rm -f "$TPL/Image.zst" "$TPL/Image.zst.sha256" "$TPL/module.tar.xz"
 zstd -19 -T0 -q -f "$IMAGE" -o "$TPL/Image.zst"
 ( cd "$TPL" && sha256sum Image.zst > Image.zst.sha256 )
-tar -cJf "$TPL/module.tar.xz" -C "$STAGE" vendor_dlkm vendor_boot
+tar --owner=0 --group=0 --numeric-owner \
+  -cJf "$TPL/module.tar.xz" -C "$STAGE" vendor_dlkm vendor_boot
 
 # ---------- 改 anykernel.sh ----------
-# 模板会拦截 HyperOS，这里放行；同时写入自定义版本名
-sed -i 's|^[[:space:]]*abort "\[!\] HyperOS detected.*|    :|' "$TPL/anykernel.sh"
-sed -i "s|^kernel.string=.*|kernel.string=xaga ${VERSION_NAME:-custom} (${KSU_VARIANT:-SukiSU-Nova}) by GitHub Actions|" "$TPL/anykernel.sh"
-
-# vendor_dlkm 的 422 个文件用普通 LZ4 会超过原厂分区容量；
-# LZ4HC 保留同一种 EROFS 压缩格式，同时把镜像稳定压入分区边界。
-# AK3 模板把 "-z lz4 \" 和 "-b 4096 \" 分成了两行。
-sed -i 's/-z lz4[[:space:]]*\\$/-z lz4hc,9 \\/' "$TPL/anykernel.sh"
-
-# 这台机器的 vendor_ramdisk 是 lz4 legacy 压缩的，AK3 里的 busybox cpio 解不开。
-# vendor_boot 由 PC 端单独构建并 fastboot 刷入，这里跳过该步骤。
-sed -i 's|^if \[ -d "\$module_extract_dir/vendor_boot" \]; then|if false; then|' "$TPL/anykernel.sh"
-sed -i 's|^flash_boot # use flash_boot to skip ramdisk repack, e.g. for dtb on devices with hdr v4 but no vendor_kernel_boot|: vendor_boot flashed separately|' "$TPL/anykernel.sh"
-
-grep -q 'do.devicecheck=1' "$TPL/anykernel.sh" || { echo "::error::设备检查缺失"; exit 1; }
-grep -q 'device.name1=xaga' "$TPL/anykernel.sh" || { echo "::error::设备名缺失"; exit 1; }
-grep -q -- '-z lz4hc,9 \\' "$TPL/anykernel.sh" || {
-  echo "::error::vendor_dlkm 未启用 LZ4HC，镜像可能超出分区容量"
-  exit 1
-}
+# 用带断言的定向修改，避免 sed 误伤 boot 安装分支。
+python3 "$ROOT/scripts/patch_ak3_template.py" \
+  "$TPL/anykernel.sh" "${VERSION_NAME:-custom}" "${KSU_VARIANT:-SukiSU-Nova}"
+bash -n "$TPL/anykernel.sh"
 
 # ---------- 打包 ----------
 if [ "${USE_KPM:-false}" = "true" ]; then
