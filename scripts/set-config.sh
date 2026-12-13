@@ -26,8 +26,7 @@ set_cfg CONFIG_KSU y
 set_cfg CONFIG_KALLSYMS_ALL y
 unset_cfg CONFIG_MODULE_SIG
 
-# GitHub Actions 没有原厂 abi_symbollist.raw。若继续裁剪未使用导出符号，
-# gpueb/ged/mali_kbase 等厂商模块会因符号缺失而加载失败，最终卡在开机动画。
+# Actions runner 没有原厂 abi_symbollist.raw，保留完整导出符号。
 unset_cfg CONFIG_TRIM_UNUSED_KSYMS
 
 # ---- Polly 关闭 ----
