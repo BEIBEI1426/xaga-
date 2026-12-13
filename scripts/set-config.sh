@@ -26,6 +26,10 @@ set_cfg CONFIG_KSU y
 set_cfg CONFIG_KALLSYMS_ALL y
 unset_cfg CONFIG_MODULE_SIG
 
+# GitHub Actions 没有原厂 abi_symbollist.raw。若继续裁剪未使用导出符号，
+# gpueb/ged/mali_kbase 等厂商模块会因符号缺失而加载失败，最终卡在开机动画。
+unset_cfg CONFIG_TRIM_UNUSED_KSYMS
+
 # ---- Polly 关闭 ----
 # AOSP clang 22 的 Polly ISL 调度器在 net/ipv4/udp_tunnel_nic.c 上会 SIGABRT
 # （clang frontend command failed with exit code 134）。关掉 Polly 不影响功能，

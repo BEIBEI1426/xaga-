@@ -346,6 +346,7 @@ jobs:
           require_yes CFI_CLANG
           require_yes CFI_CLANG_SHADOW
           require_yes SHADOW_CALL_STACK
+          require_no TRIM_UNUSED_KSYMS
           require_no ARM64_PTR_AUTH
           require_no STACKPROTECTOR_PER_TASK
           if [ "$USE_KPM" = "true" ]; then
