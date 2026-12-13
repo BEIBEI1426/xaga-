@@ -95,9 +95,8 @@ sed -i "s|^kernel.string=.*|kernel.string=xaga ${VERSION_NAME:-custom} (${KSU_VA
 
 # vendor_dlkm 的 422 个文件用普通 LZ4 会超过原厂分区容量；
 # LZ4HC 保留同一种 EROFS 压缩格式，同时把镜像稳定压入分区边界。
-if grep -q -- '-z lz4 -b 4096' "$TPL/anykernel.sh"; then
-  sed -i 's/-z lz4 -b 4096/-z lz4hc,9 -b 4096/g' "$TPL/anykernel.sh"
-fi
+# AK3 模板把 "-z lz4 \" 和 "-b 4096 \" 分成了两行。
+sed -i 's/-z lz4[[:space:]]*\\$/-z lz4hc,9 \\/' "$TPL/anykernel.sh"
 
 # 这台机器的 vendor_ramdisk 是 lz4 legacy 压缩的，AK3 里的 busybox cpio 解不开。
 # vendor_boot 由 PC 端单独构建并 fastboot 刷入，这里跳过该步骤。
@@ -106,7 +105,7 @@ sed -i 's|^flash_boot # use flash_boot to skip ramdisk repack, e.g. for dtb on d
 
 grep -q 'do.devicecheck=1' "$TPL/anykernel.sh" || { echo "::error::设备检查缺失"; exit 1; }
 grep -q 'device.name1=xaga' "$TPL/anykernel.sh" || { echo "::error::设备名缺失"; exit 1; }
-grep -q -- '-z lz4hc,9 -b 4096' "$TPL/anykernel.sh" || {
+grep -q -- '-z lz4hc,9 \\' "$TPL/anykernel.sh" || {
   echo "::error::vendor_dlkm 未启用 LZ4HC，镜像可能超出分区容量"
   exit 1
 }
