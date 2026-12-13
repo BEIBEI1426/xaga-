@@ -35,12 +35,14 @@ if [ ! -f "$TPL/anykernel.sh" ]; then
   unzip -q "$WORK/tpl.zip" -d "$TPL"
 fi
 
-# ---------- vendor_boot 第一阶段模块清单 ----------
-VB_LIST="$WORK/vendor_boot_modules.load"
-if [ ! -f "$VB_LIST" ]; then
-  tar -xJf "$TPL/module.tar.xz" -C "$WORK" vendor_boot/lib/modules/modules.load
-  cp "$WORK/vendor_boot/lib/modules/modules.load" "$VB_LIST"
-fi
+# ---------- 保留模板里的原厂模块加载顺序 ----------
+STOCK_LISTS="$WORK/template_modules"
+rm -rf "$STOCK_LISTS"
+mkdir -p "$STOCK_LISTS"
+tar -xJf "$TPL/module.tar.xz" -C "$STOCK_LISTS" \
+  vendor_boot/lib/modules/modules.load \
+  vendor_dlkm/lib/modules/modules.load
+VB_LIST="$STOCK_LISTS/vendor_boot/lib/modules/modules.load"
 
 # ---------- 分类组装 ----------
 STAGE="$WORK/stage"
@@ -68,18 +70,54 @@ for d in vendor_boot vendor_dlkm; do
   done
 done
 
-# modules_install 不会生成 modules.load（那是 Android 构建系统的事），
-# 缺了它 init 第一阶段/第二阶段不会主动加载模块，必须自己生成
+# modules_install 不会生成 Android 的 modules.load。优先沿用模板里的
+# 原厂加载顺序，只保留本次实际编译出的模块，再把新增模块补到末尾。
 for d in vendor_boot vendor_dlkm; do
-  # Android 的 modules.load 需要完整文件名，不能去掉 .ko 后缀
-  ( cd "$STAGE/$d/lib/modules" && ls *.ko 2>/dev/null ) \
-    > "$STAGE/$d/lib/modules/modules.load"
-  cp "$STAGE/$d/lib/modules/modules.load" "$STAGE/$d/lib/modules/modules.load.recovery"
-  awk 'NF && $0 !~ /\.ko$/ { bad = 1 } END { exit bad }' \
-    "$STAGE/$d/lib/modules/modules.load" || {
-      echo "::error::$d/modules.load 含无 .ko 后缀的条目"
-      exit 1
-    }
+  MODSTAGE="$STAGE/$d/lib/modules"
+  LOAD_TMP="$MODSTAGE/modules.load.tmp"
+  : > "$LOAD_TMP"
+
+  STOCK_LOAD="$STOCK_LISTS/$d/lib/modules/modules.load"
+  if [ -f "$STOCK_LOAD" ]; then
+    while IFS= read -r entry; do
+      entry="${entry%%#*}"
+      read -r name _ <<< "$entry"
+      [ -n "$name" ] || continue
+      name=$(basename "$name")
+      case "$name" in
+        *.ko) ;;
+        *) name="$name.ko" ;;
+      esac
+      if [ -f "$MODSTAGE/$name" ]; then
+        printf '%s\n' "$name" >> "$LOAD_TMP"
+      fi
+    done < "$STOCK_LOAD"
+  fi
+
+  # modules.order 中的新增模块保持 Kbuild 的稳定顺序。
+  while IFS= read -r entry; do
+    name=$(basename "$entry")
+    if [ -f "$MODSTAGE/$name" ] && ! grep -qxF "$name" "$LOAD_TMP"; then
+      printf '%s\n' "$name" >> "$LOAD_TMP"
+    fi
+  done < "$MODDIR/modules.order"
+
+  # 防御性兜底：确保每个 .ko 都出现在 modules.load 中。
+  while IFS= read -r ko; do
+    name=$(basename "$ko")
+    if ! grep -qxF "$name" "$LOAD_TMP"; then
+      printf '%s\n' "$name" >> "$LOAD_TMP"
+    fi
+  done < <(find "$MODSTAGE" -maxdepth 1 -name '*.ko' | sort)
+
+  actual_count=$(find "$MODSTAGE" -maxdepth 1 -name '*.ko' | wc -l)
+  listed_count=$(wc -l < "$LOAD_TMP")
+  [ "$actual_count" -eq "$listed_count" ] || {
+    echo "::error::$d modules.load 条目数不一致: ko=$actual_count load=$listed_count"
+    exit 1
+  }
+  mv "$LOAD_TMP" "$MODSTAGE/modules.load"
+  cp "$MODSTAGE/modules.load" "$MODSTAGE/modules.load.recovery"
 done
 
 # ---------- 替换内核与模块 ----------
