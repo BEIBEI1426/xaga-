@@ -5,7 +5,7 @@ set -e
 KSU_DIR="${1:-KernelSU}"
 MODE="${2:-auto}"   # auto | bakasu | sukisu | finasu
 
-BRAND="LingLuo"
+BRAND="${KSU_BRAND:-LingLuo}"
 
 apply_bakasu() {
   local kbuild="$KSU_DIR/kernel/Kbuild"

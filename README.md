@@ -23,9 +23,10 @@
 
 | 参数 | 说明 |
 |---|---|
-| 内核源码线 | `5.10.274-verified` 是已验证的固定版本；`latest-esk-project` 跟随 `16.2-rebase` 当前 HEAD，只有 HEAD 仍是 5.10.274 时才能打包（当前是 269，因此该选项会安全失败） |
-| 指定 commit | 留空时固定版本用锁定 SHA、`latest-*` 用分支 HEAD；只能填 274 源码线里的完整 40 位 SHA |
+| 内核源码线 | `5.10.274-verified` 是已验证的固定版本（`v4.0` / `5bf560eb`）；`5.10.275-esk-project` 是 5.10.275 实验线（`2c91ff12`）；`latest-esk-project` 跟随 `main` 分支 HEAD |
+| 指定 commit | 留空时固定版本用锁定 SHA、`latest-*` 用分支 HEAD；只能填完整 40 位 SHA |
 | KernelSU 变体 | `SukiSU-Nova`（支持 KPM）或 `BakaSU` |
+| KSU 提交 | 留空用 SukiSU-Nova 分支最新；填 7-40 位 SHA 可固定到指定提交 |
 | KPM | 默认开 |
 | SUSFS | 默认开 |
 | ZRAM | 默认开（LZ4）；当前官方模块模板要求保持开启 |
@@ -41,7 +42,8 @@
 ## 跟上游更新
 
 - `5.10.274-verified` 按 `v4.0` 标签取代码，并校验标签提交必须是 `5bf560eb`，不会因为上游 force-push 而漂移。
-- `latest-esk-project` 每次运行都重新拉 `16.2-rebase` 的 HEAD；HEAD 不是 5.10.274 时会在拉源码阶段直接报错，不会继续套 274 模板。
+- `5.10.275-esk-project` 固定到 `2c91ff12`（5.10.275），属于实验线：模块模板仍是 274 的，出包前会做模块布局与 CRC 校验，失败就停止。
+- `latest-esk-project` 每次运行都重新拉 `main` 的 HEAD；SUBLEVEL 与预期不符时会在拉源码阶段直接报错，不会继续套 274 模板。
 - 想固定或切换某个 274 历史版本，把 `指定 commit` 填成对应完整 40 位 SHA；提交可以不在当前分支上，工作流会按 SHA 直接 fetch。非 274 提交会因缺少匹配模板而安全失败。
 - `BUILD_INFO.txt` 会记录实际源码、KernelSU、SUSFS、clang 和 kernelrelease，便于复核产物来源。
 
@@ -75,7 +77,7 @@ scripts/ksu_post_setup.sh     KernelSU 版本标识校准
 | 内核源码（已验证 5.10.274，commit `5bf560eb`） | https://github.com/esk-project/android_kernel_xiaomi_mt6895 |
 | 内核源码（ESK Reborn 分支，配置与官方 274 不一致，仅作参考） | https://github.com/ENGRahsepar/android_kernel_xiaomi_mt6895 |
 | ESK 官方发布页 / AK3 模板 | https://github.com/ESK-Project/esk-releases |
-| KernelSU（SukiSU-Nova） | https://github.com/SukiSU-Nova/SukiSU-Nova |
+| KernelSU（SukiSU-Nova，作者自建 Git 服务） | https://git.zako.shirkneko.top:20004/shirkneko/SukiSU |
 | SUSFS | https://gitlab.com/simonpunk/susfs4ksu |
 | AnyKernel3 原项目 | https://github.com/osm0sis/AnyKernel3 |
 | Linux 5.10 稳定分支 | https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git |

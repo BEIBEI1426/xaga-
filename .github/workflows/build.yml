@@ -8,15 +8,16 @@ on:
     inputs:
       # ==================== 内核源码 ====================
       kernel_source:
-        description: "内核源码线（目前只有 5.10.274 有验证过的官方模块模板）"
+        description: "内核源码线（5.10.274 有验证过的官方模块模板；275 为实验线）"
         required: true
         type: choice
         options:
           - "5.10.274-verified"
+          - "5.10.275-esk-project"
           - "latest-esk-project"
         default: "5.10.274-verified"
       custom_commit:
-        description: "指定 274 源码线里的完整 40 位 commit SHA（留空=固定版本用锁定 SHA）"
+        description: "指定源码线里的完整 40 位 commit SHA（留空=用锁定版本/分支 HEAD）"
         required: false
         type: string
         default: ""
@@ -40,6 +41,11 @@ on:
         required: true
         type: boolean
         default: true
+      ksu_commit:
+        description: "SukiSU-Nova 提交（留空=分支最新；7-40 位十六进制）"
+        required: false
+        type: string
+        default: ""
 
       # ==================== 功能开关 ====================
       use_zram:
@@ -109,11 +115,18 @@ jobs:
               echo "label=esk-274-verified" >> "$GITHUB_OUTPUT" ;;
             "latest-esk-project")
               echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
-              echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
+              echo "branch=main" >> "$GITHUB_OUTPUT"
               echo "ref=" >> "$GITHUB_OUTPUT"
               echo "commit=" >> "$GITHUB_OUTPUT"
-              echo "sublevel=274" >> "$GITHUB_OUTPUT"
-              echo "label=esk-head-check" >> "$GITHUB_OUTPUT" ;;
+              echo "sublevel=275" >> "$GITHUB_OUTPUT"
+              echo "label=esk-head-275" >> "$GITHUB_OUTPUT" ;;
+            "5.10.275-esk-project")
+              echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=main" >> "$GITHUB_OUTPUT"
+              echo "ref=" >> "$GITHUB_OUTPUT"
+              echo "commit=2c91ff12aa5bc64ca57f32c7c62b83f5793ce626" >> "$GITHUB_OUTPUT"
+              echo "sublevel=275" >> "$GITHUB_OUTPUT"
+              echo "label=esk-275" >> "$GITHUB_OUTPUT" ;;
             *)
               echo "::error::未知源码线: $SRC" && exit 1 ;;
           esac
@@ -131,6 +144,7 @@ jobs:
       EXPECTED_SUBLEVEL: ${{ needs.resolve.outputs.sublevel }}
       CUSTOM_COMMIT: ${{ inputs.custom_commit }}
       KSU_VARIANT: ${{ inputs.kernelsu_variant }}
+      KSU_COMMIT: ${{ inputs.ksu_commit }}
       USE_KPM: ${{ inputs.use_kpm }}
       USE_SUSFS: ${{ inputs.use_susfs }}
       USE_ZRAM: ${{ inputs.use_zram }}
@@ -156,6 +170,11 @@ jobs:
             echo "::error::指定 commit 必须是完整 40 位十六进制 SHA（GitHub 不支持按短 SHA fetch）"
             exit 1
           fi
+          if [ -n "$KSU_COMMIT" ] &&
+             ! printf '%s' "$KSU_COMMIT" | grep -Eq '^[0-9A-Fa-f]{7,40}$'; then
+            echo "::error::SukiSU-Nova 提交必须是 7-40 位十六进制"
+            exit 1
+          fi
           if [ "$USE_KPM" = "true" ] && [ "$KSU_VARIANT" != "SukiSU-Nova" ]; then
             echo "::error::KPM 只支持 SukiSU-Nova；BakaSU 不能同时启用 KPM"
             exit 1
@@ -167,6 +186,7 @@ jobs:
           echo "源码     : $REPO @ $BRANCH"
           echo "提交     : ${CUSTOM_COMMIT:-${PINNED_COMMIT:-HEAD}}"
           echo "KSU      : $KSU_VARIANT"
+          echo "KSU 提交 : ${KSU_COMMIT:-分支最新}"
           echo "KPM      : $USE_KPM"
           echo "SUSFS    : $USE_SUSFS"
           echo "ZRAM     : $USE_ZRAM"
@@ -250,6 +270,9 @@ jobs:
               exit 1
             }
             echo "标签提交: $ACTUAL_COMMIT"
+          elif [ -n "$PINNED_COMMIT" ]; then
+            echo "目标锁定提交: $PINNED_COMMIT"
+            git fetch --depth 1 origin "$PINNED_COMMIT"
           else
             echo "目标分支: $BRANCH"
             git fetch --depth 1 origin "$BRANCH"
@@ -274,21 +297,40 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$KSU_VARIANT" = "SukiSU-Nova" ]; then
-            # main 走 kprobe；builtin-new 自带 SUSFS 内联钩子所需的
-            # ksu_handle_sys_reboot 和 selinux 辅助函数，SUSFS 必须用它
+            # 真正的 SukiSU-Nova 在作者自建 Git 服务上；GitHub 上的
+            # SukiSU-Nova/SukiSU-Nova 只是旧 SukiSU-Ultra 的镜像，内核端
+            # 版本停在 v3.0.0，新版管理器会判定"内核版本过低"。
+            # main 走 kprobe；builtin 自带 SUSFS 内联钩子所需的
+            # ksu_handle_sys_reboot 和 selinux 辅助函数，SUSFS 必须用它。
+            KSU_REPO=https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git
             KSU_BRANCH=main
             if [ "$USE_SUSFS" = "true" ]; then
-              KSU_BRANCH=builtin-new
+              KSU_BRANCH=builtin
             fi
-            echo "SukiSU-Nova 分支: $KSU_BRANCH"
-            git clone --depth 1 -b "$KSU_BRANCH" \
-              https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+            echo "SukiSU-Nova 源: $KSU_REPO ($KSU_BRANCH)"
+            # 必须拉完整历史：Kbuild 用 git rev-list --count 计算
+            # KSU_VERSION，浅克隆会算成 3.0.997 之类，管理器判定过低。
+            git clone --filter=blob:none "$KSU_REPO" KernelSU
+            if [ -n "$KSU_COMMIT" ]; then
+              git -C KernelSU checkout --detach "$KSU_COMMIT"
+            else
+              git -C KernelSU checkout "$KSU_BRANCH"
+            fi
+            echo "KSU_BUILD_REF=$KSU_BRANCH" >> "$GITHUB_ENV"
+            KSU_SHA=$(git -C KernelSU rev-parse HEAD)
+            KSU_CNT=$(git -C KernelSU rev-list --count main 2>/dev/null ||
+                      git -C KernelSU rev-list --count HEAD)
+            echo "SukiSU-Nova 提交: $KSU_SHA  $(git -C KernelSU log -1 --format=%s)"
+            echo "SukiSU-Nova 标签: $(git -C KernelSU describe --tags --abbrev=0 2>/dev/null || echo none)"
+            echo "KSU_VERSION 预估: $((30000 + KSU_CNT + 996))（main 提交数 $KSU_CNT）"
+            echo "KSU_SHA=$KSU_SHA" >> "$GITHUB_ENV"
             ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
             grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
               echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
             grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
               sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-            bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
+            KSU_BRAND="$VERSION_NAME" \
+              bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
           else
             git clone --depth 1 https://github.com/ENGRahsepar/BakaSU.git KernelSU
             ln -sfn "$(realpath --relative-to=drivers KernelSU/kernel)" drivers/kernelsu
@@ -299,6 +341,21 @@ jobs:
             bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu
           fi
           test -d KernelSU/kernel || { echo "::error::KernelSU 注入失败"; exit 1; }
+
+      - name: 校验 KernelSU 版本
+        if: ${{ inputs.kernelsu_variant == 'SukiSU-Nova' }}
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          CNT=$(git -C KernelSU rev-list --count main 2>/dev/null ||
+                git -C KernelSU rev-list --count HEAD)
+          VER=$((30000 + CNT + 996))
+          echo "KernelSU KSU_VERSION = $VER（管理器要求 >= 31008）"
+          if [ "$VER" -lt 31008 ]; then
+            echo "::error::KernelSU 版本 $VER 低于管理器要求的 31008，管理器会拒绝工作"
+            exit 1
+          fi
+          echo "KSU_VERSION=$VER" >> "$GITHUB_ENV"
 
       - name: 应用 SUSFS
         if: ${{ inputs.use_susfs }}
@@ -549,6 +606,7 @@ jobs:
             echo "source_commit=${{ steps.kernel.outputs.commit }}"
             echo "kernelrelease=$KVER"
             echo "kernelsu_variant=$KSU_VARIANT"
+            echo "kernelsu_version=${KSU_VERSION:-unknown}"
             echo "kernelsu_commit=$(git -C kernel/KernelSU rev-parse HEAD)"
             echo "susfs_commit=$(git -C /tmp/susfs4ksu rev-parse HEAD 2>/dev/null || echo disabled)"
             echo "clang=$(clang --version | head -1)"
@@ -577,6 +635,8 @@ jobs:
             echo "| 提交 | ${{ steps.kernel.outputs.commit }} |"
             echo "| 版本名 | $VERSION_NAME |"
             echo "| KernelSU | $KSU_VARIANT |"
+            echo "| KernelSU 提交 | ${KSU_SHA:-unknown} |"
+            echo "| KernelSU 版本 | ${KSU_VERSION:-unknown} |"
             echo "| KPM | $USE_KPM |"
             echo "| SUSFS | $USE_SUSFS |"
             echo "| ZRAM | $USE_ZRAM |"
