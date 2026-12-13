@@ -32,6 +32,13 @@ unset_cfg CONFIG_MODULE_SIG
 # 只是少一层循环优化。
 unset_cfg CONFIG_LLVM_POLLY
 
+# ---- LTO ----
+# gki_defconfig 默认 Full LTO，但官方 ESK 5.10.274 出厂内核用的是
+# ThinLTO（CONFIG_LTO_CLANG_THIN=y）。Full LTO 会改变代码布局，
+# 与官方镜像和厂商模块的兼容性不一致。
+unset_cfg CONFIG_LTO_CLANG_FULL
+set_cfg CONFIG_LTO_CLANG_THIN y
+
 # clang 22 把 net/bluetooth/rfcomm/core.c 的 rfcomm_run 内联后算到 5664 字节，
 # 超过默认 4096 的 -Werror 阈值。提高到 8192，仍保留超大栈帧检查。
 set_cfg CONFIG_FRAME_WARN 8192
