@@ -185,7 +185,16 @@ jobs:
               "$CLANG_ROOT"
             cd "$CLANG_ROOT"
             DIRS=$(git ls-tree -d --name-only HEAD | grep '^clang-r[0-9]' || true)
-            PICK=$(echo "$DIRS" | grep -x 'clang-r596125' || echo "$DIRS" | sort -V | tail -1)
+            # 与官方 ESK 5.10.274 内核同源的工具链是 clang-r614150，
+            # 优先用它，避免不同 clang 版本产生与原厂不兼容的代码生成配置
+            PICK=""
+            for want in clang-r614150 clang-r596125; do
+              if echo "$DIRS" | grep -qx "$want"; then
+                PICK="$want"
+                break
+              fi
+            done
+            [ -n "$PICK" ] || PICK=$(echo "$DIRS" | sort -V | tail -1)
             [ -n "$PICK" ] || { echo "::error::预编译 clang 目录为空"; exit 1; }
             echo "选择 $PICK"
             git sparse-checkout init --cone
@@ -304,7 +313,10 @@ jobs:
       - name: 合并配置
         working-directory: kernel
         run: |
-          set -e
+          set -euo pipefail
+          # kconfig 阶段也必须能用 clang：LTO/CFI/SCS 等选项依赖
+          # 编译器探测结果，PATH 不对会静默退化成 LTO_NONE 并卡 MI
+          export PATH="${{ steps.clang.outputs.dir }}/bin:$PATH"
           mkdir -p "$GITHUB_WORKSPACE/out"
           scripts/kconfig/merge_config.sh -m -O "$GITHUB_WORKSPACE/out" \
             arch/arm64/configs/gki_defconfig \
@@ -312,10 +324,39 @@ jobs:
             arch/arm64/configs/vendor/xaga.config
           sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION="-'$VERSION_NAME'"|' "$GITHUB_WORKSPACE/out/.config"
           bash "$GITHUB_WORKSPACE/scripts/set-config.sh" "$GITHUB_WORKSPACE/out/.config"
-          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 olddefconfig
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          echo "kconfig 使用: $(clang --version | head -1)"
           echo "--- 关键配置 ---"
           grep -E '^CONFIG_(LOCALVERSION|KSU|KPM|NOMOUNT|ZRAM|BBG|LLVM_POLLY)' "$GITHUB_WORKSPACE/out/.config" || true
           grep -E '^CONFIG_KSU_SUSFS' "$GITHUB_WORKSPACE/out/.config" || true
+          CFG="$GITHUB_WORKSPACE/out/.config"
+          require_yes() {
+            grep -qx "CONFIG_$1=y" "$CFG" || {
+              echo "::error::关键配置缺失: CONFIG_$1=y"
+              exit 1
+            }
+          }
+          require_no() {
+            if grep -q "^CONFIG_$1=" "$CFG"; then
+              echo "::error::关键配置不应启用: CONFIG_$1"
+              exit 1
+            fi
+          }
+          require_yes LTO_CLANG_THIN
+          require_yes CFI_CLANG
+          require_yes CFI_CLANG_SHADOW
+          require_yes SHADOW_CALL_STACK
+          require_no ARM64_PTR_AUTH
+          require_no STACKPROTECTOR_PER_TASK
+          if [ "$USE_KPM" = "true" ]; then
+            require_yes KPM
+          fi
+          if [ "$USE_ZRAM" = "true" ]; then
+            grep -qE '^CONFIG_ZRAM=[my]$' "$CFG" || {
+              echo "::error::ZRAM 未启用"
+              exit 1
+            }
+          fi
           if [ "$USE_SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y' "$GITHUB_WORKSPACE/out/.config" || {
               echo "::error::要求启用 SUSFS，但最终配置里没有 CONFIG_KSU_SUSFS=y"
