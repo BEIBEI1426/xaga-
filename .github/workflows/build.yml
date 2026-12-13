@@ -13,11 +13,12 @@ on:
         required: true
         type: choice
         options:
+          - "5.10.275-esk-main-1130"
           - "5.10.269-esk-project"
           - "5.10.274-engrahsepar"
           - "latest-esk-project"
           - "latest-engrahsepar"
-        default: "5.10.269-esk-project"
+        default: "5.10.275-esk-main-1130"
       custom_commit:
         description: "指定 commit（可选，留空=用该源码线 HEAD）"
         required: false
@@ -95,6 +96,7 @@ jobs:
       repo: ${{ steps.pick.outputs.repo }}
       branch: ${{ steps.pick.outputs.branch }}
       label: ${{ steps.pick.outputs.label }}
+      pin: ${{ steps.pick.outputs.pin }}
     steps:
       - name: 选择仓库与分支
         id: pick
@@ -102,6 +104,11 @@ jobs:
           SRC: ${{ inputs.kernel_source }}
         run: |
           case "$SRC" in
+            "5.10.275-esk-main-1130")
+              echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
+              echo "branch=main" >> "$GITHUB_OUTPUT"
+              echo "label=esk-main-1130" >> "$GITHUB_OUTPUT"
+              echo "pin=2c91ff12aa5bc64ca57f32c7c62b83f5793ce626" >> "$GITHUB_OUTPUT" ;;
             "5.10.269-esk-project")
               echo "repo=https://github.com/esk-project/android_kernel_xiaomi_mt6895" >> "$GITHUB_OUTPUT"
               echo "branch=16.2-rebase" >> "$GITHUB_OUTPUT"
@@ -130,6 +137,7 @@ jobs:
     env:
       REPO: ${{ needs.resolve.outputs.repo }}
       BRANCH: ${{ needs.resolve.outputs.branch }}
+      PIN_COMMIT: ${{ needs.resolve.outputs.pin }}
       CUSTOM_COMMIT: ${{ inputs.custom_commit }}
       KSU_VARIANT: ${{ inputs.kernelsu_variant }}
       USE_KPM: ${{ inputs.use_kpm }}
@@ -148,7 +156,7 @@ jobs:
       - name: 总结参数
         run: |
           echo "源码     : $REPO @ $BRANCH"
-          echo "提交     : ${CUSTOM_COMMIT:-HEAD}"
+          echo "提交     : ${CUSTOM_COMMIT:-${PIN_COMMIT:-HEAD}}"
           echo "KSU      : $KSU_VARIANT"
           echo "KPM      : $USE_KPM"
           echo "SUSFS    : $USE_SUSFS"
@@ -205,6 +213,8 @@ jobs:
           cd kernel
           if [ -n "$CUSTOM_COMMIT" ]; then
             git checkout "$CUSTOM_COMMIT"
+          elif [ -n "$PIN_COMMIT" ]; then
+            git checkout "$PIN_COMMIT"
           fi
           echo "HEAD: $(git rev-parse --short=8 HEAD)  $(git log -1 --format=%s)"
           echo "SUBLEVEL: $(awk '/^SUBLEVEL/{print $3}' Makefile)"
@@ -391,7 +401,7 @@ jobs:
             echo "| 项 | 值 |"
             echo "|---|---|"
             echo "| 源码 | $REPO @ $BRANCH |"
-            echo "| 提交 | ${CUSTOM_COMMIT:-HEAD} |"
+            echo "| 提交 | ${CUSTOM_COMMIT:-${PIN_COMMIT:-HEAD}} |"
             echo "| 版本名 | $VERSION_NAME |"
             echo "| KernelSU | $KSU_VARIANT |"
             echo "| KPM | $USE_KPM |"
