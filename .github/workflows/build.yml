@@ -398,6 +398,55 @@ jobs:
           fi
           echo "KSU_VERSION=$VER" >> "$GITHUB_ENV"
 
+      - name: 对齐 SukiSU 管理器版本
+        if: ${{ inputs.kernelsu_variant == 'SukiSU-Nova' }}
+        run: |
+          set -euo pipefail
+          # 管理器版本来自 Codeberg 的 manager-ci APK 文件名（_<版本>-arm64-v8a-release.apk），
+          # 内核版本来自 30000 + SukiSU main 提交数 + 996。两者必须一致，
+          # 否则管理器会把内核判成旧版，或模板未选 KPM 补丁时功能缺失。
+          API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
+          JSON=""
+          for attempt in 1 2 3; do
+            JSON=$(curl -fsSL --retry 2 --max-time 60 "$API" 2>/dev/null || true)
+            [ -n "$JSON" ] && break
+            echo "::warning::读取 manager-ci 版本失败（第 $attempt 次），5 秒后重试"
+            sleep 5
+          done
+          [ -n "$JSON" ] || {
+            echo "::error::无法读取 SukiSU manager-ci Release，拒绝生成版本未对齐的内核"
+            exit 1
+          }
+          APK_NAME=$(printf '%s' "$JSON" |
+            grep -o '"name":"[^"]*arm64-v8a-release\.apk"' |
+            sed 's/^"name":"//; s/"$//' |
+            grep -viE 'debug|spoofed' |
+            head -1)
+          [ -n "$APK_NAME" ] || {
+            echo "::error::manager-ci 里没有可用的 arm64-v8a 管理器 APK"
+            exit 1
+          }
+          MANAGER_VER=$(printf '%s' "$APK_NAME" |
+            grep -oE '_[0-9]+' | tail -1 | tr -d '_')
+          if ! printf '%s' "$MANAGER_VER" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "::error::无法从管理器文件名解析版本号: $APK_NAME"
+            exit 1
+          fi
+          echo "SukiSU 管理器: $APK_NAME"
+          echo "管理器版本 $MANAGER_VER / 内核版本 $KSU_VERSION"
+          if [ -n "$KSU_COMMIT" ]; then
+            echo "::notice::已手动固定 SukiSU 提交 $KSU_COMMIT，跳过管理器版本对齐"
+            echo "MANAGER_VERSION=$MANAGER_VER" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "$MANAGER_VER" != "$KSU_VERSION" ]; then
+            echo "::error::管理器版本 $MANAGER_VER 与内核版本 $KSU_VERSION 不一致"
+            echo "::error::上游刚推送了新的 main 提交，但 manager-ci 还没构建完；请等待上游 CI 完成后重跑"
+            exit 1
+          fi
+          echo "MANAGER_VERSION=$MANAGER_VER" >> "$GITHUB_ENV"
+          echo "管理器与内核版本一致: $MANAGER_VER（内核提交 ${KSU_SHA:0:8}）"
+
       - name: 应用 SUSFS
         if: ${{ inputs.use_susfs }}
         working-directory: kernel
