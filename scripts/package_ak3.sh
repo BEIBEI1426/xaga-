@@ -71,9 +71,15 @@ done
 # modules_install 不会生成 modules.load（那是 Android 构建系统的事），
 # 缺了它 init 第一阶段/第二阶段不会主动加载模块，必须自己生成
 for d in vendor_boot vendor_dlkm; do
-  ( cd "$STAGE/$d/lib/modules" && ls *.ko 2>/dev/null | sed 's/\.ko$//' ) \
+  # Android 的 modules.load 需要完整文件名，不能去掉 .ko 后缀
+  ( cd "$STAGE/$d/lib/modules" && ls *.ko 2>/dev/null ) \
     > "$STAGE/$d/lib/modules/modules.load"
   cp "$STAGE/$d/lib/modules/modules.load" "$STAGE/$d/lib/modules/modules.load.recovery"
+  awk 'NF && $0 !~ /\.ko$/ { bad = 1 } END { exit bad }' \
+    "$STAGE/$d/lib/modules/modules.load" || {
+      echo "::error::$d/modules.load 含无 .ko 后缀的条目"
+      exit 1
+    }
 done
 
 # ---------- 替换内核与模块 ----------
@@ -87,6 +93,12 @@ tar -cJf "$TPL/module.tar.xz" -C "$STAGE" vendor_dlkm vendor_boot
 sed -i 's|^[[:space:]]*abort "\[!\] HyperOS detected.*|    :|' "$TPL/anykernel.sh"
 sed -i "s|^kernel.string=.*|kernel.string=xaga ${VERSION_NAME:-custom} (${KSU_VARIANT:-SukiSU-Nova}) by GitHub Actions|" "$TPL/anykernel.sh"
 
+# vendor_dlkm 的 422 个文件用普通 LZ4 会超过原厂分区容量；
+# LZ4HC 保留同一种 EROFS 压缩格式，同时把镜像稳定压入分区边界。
+if grep -q -- '-z lz4 -b 4096' "$TPL/anykernel.sh"; then
+  sed -i 's/-z lz4 -b 4096/-z lz4hc,9 -b 4096/g' "$TPL/anykernel.sh"
+fi
+
 # 这台机器的 vendor_ramdisk 是 lz4 legacy 压缩的，AK3 里的 busybox cpio 解不开。
 # vendor_boot 由 PC 端单独构建并 fastboot 刷入，这里跳过该步骤。
 sed -i 's|^if \[ -d "\$module_extract_dir/vendor_boot" \]; then|if false; then|' "$TPL/anykernel.sh"
@@ -94,6 +106,10 @@ sed -i 's|^flash_boot # use flash_boot to skip ramdisk repack, e.g. for dtb on d
 
 grep -q 'do.devicecheck=1' "$TPL/anykernel.sh" || { echo "::error::设备检查缺失"; exit 1; }
 grep -q 'device.name1=xaga' "$TPL/anykernel.sh" || { echo "::error::设备名缺失"; exit 1; }
+grep -q -- '-z lz4hc,9 -b 4096' "$TPL/anykernel.sh" || {
+  echo "::error::vendor_dlkm 未启用 LZ4HC，镜像可能超出分区容量"
+  exit 1
+}
 
 # ---------- 打包 ----------
 if [ "${USE_KPM:-false}" = "true" ]; then
