@@ -19,6 +19,16 @@ KV_SAFE=$(printf '%s' "$KV" | tr '/' '_')
 SUBLEVEL=$(awk '/^SUBLEVEL/{print $3}' "$KSRC/Makefile")
 case "$SUBLEVEL" in
   274) MODULE_TEMPLATE=official-274 ;;
+  275)
+    # 5.10.275 还没有官方 AK3 发布，模块分区布局沿用 274 官方包。
+    # 模块名集合、modules.load 清单和 vermagic 仍然严格校验；
+    # 只跳过"与 274 原厂模块逐个对照 __versions CRC"这一步，
+    # 因为 275 的模块是与 275 内核同批编译的，CRC 本来就应不同。
+    MODULE_TEMPLATE=official-274
+    ABI_EXPECTED=skip
+    echo "::warning::5.10.275 没有官方模块模板，实验性复用 274 的分区布局"
+    echo "::warning::模块名集合 / 加载清单 / vermagic 仍严格校验，仅跳过与 274 原厂模块的 CRC 对照"
+    ;;
   269|270)
     echo "::error::5.10.$SUBLEVEL 没有经过验证的官方模块分区模板，拒绝打包"
     echo "::error::上游 16.2-rebase 已经 rebase 过，旧的 270 模板不能套到 269 上"
@@ -152,10 +162,14 @@ if [ "${VERIFY_MODULE_VERMAGIC:-true}" = "true" ]; then
   done < <(find "$STAGE" -type f -name '*.ko' -print0)
 fi
 
-python3 "$ROOT/scripts/check_module_abi.py" \
-  "$STAGE/vendor_boot/lib/modules" "$STOCK/vendor_boot/lib/modules"
-python3 "$ROOT/scripts/check_module_abi.py" \
-  "$STAGE/vendor_dlkm/lib/modules" "$STOCK/vendor_dlkm/lib/modules"
+if [ "${ABI_EXPECTED:-check}" = "check" ]; then
+  python3 "$ROOT/scripts/check_module_abi.py" \
+    "$STAGE/vendor_boot/lib/modules" "$STOCK/vendor_boot/lib/modules"
+  python3 "$ROOT/scripts/check_module_abi.py" \
+    "$STAGE/vendor_dlkm/lib/modules" "$STOCK/vendor_dlkm/lib/modules"
+else
+  echo "::warning::跳过 ABI CRC 对照（5.10.$SUBLEVEL 实验包）"
+fi
 
 vb_files=$(find "$STAGE/vendor_boot" -type f -name '*.ko' | wc -l)
 dlkm_files=$(find "$STAGE/vendor_dlkm" -type f -name '*.ko' | wc -l)
