@@ -22,6 +22,22 @@ apply_sukisu() {
     version_target="kbuild-config/version.mk"
   fi
   [ -f "$version_file" ] || { echo "::warning::未找到 $version_file，跳过版本后缀校准"; return 0; }
+
+  if [ -n "${KSU_LOCAL_COUNT:-}" ]; then
+    if ! printf '%s' "$KSU_LOCAL_COUNT" | grep -Eq '^[1-9][0-9]*$'; then
+      echo "::error::KSU_LOCAL_COUNT 必须是正整数，实际为: $KSU_LOCAL_COUNT" >&2
+      exit 1
+    fi
+    if ! grep -q '^LOCAL_COUNT[[:space:]]*:=' "$version_file"; then
+      echo "::error::$version_file 中没有 LOCAL_COUNT，无法写入 KernelSU 版本计数" >&2
+      exit 1
+    fi
+    sed -i -E "s|^LOCAL_COUNT[[:space:]]*:=.*|LOCAL_COUNT := ${KSU_LOCAL_COUNT}|" "$version_file"
+    echo "已写入 KernelSU LOCAL_COUNT=$KSU_LOCAL_COUNT ($version_target)"
+  else
+    echo "::warning::未提供 KSU_LOCAL_COUNT，内核可能只显示基础版本 30000"
+  fi
+
   sed -i -E "s|^(KSU_VERSION_FULL[[:space:]]*:=.*)\\\$\(call git_branch\)|\1${BRAND}|" "$version_file"
   git -C "$KSU_DIR" update-index --skip-worktree "kernel/$version_target" 2>/dev/null || true
 }
